@@ -99,7 +99,19 @@
   </div>
 
   <div class="tarjeta">
-    <h2>7. Respaldo</h2>
+    <h2>7. Actualizar con documentos (cartas, informes, actas)</h2>
+    <p class="ayuda">Cuando una carta o un documento cambia un elemento de obra, un punto de control (geodésico o BM) o una curva, Claude prepara un <b>paquete de cambios</b> (archivo .json) con lo que tú autorizaste. Aquí ves cada cambio con su valor actual y el nuevo, marcas los que van y los aplicas: cada uno queda en el historial con su documento y su motivo, y la app muestra «Según: …» en ese elemento.</p>
+    <label class="btn" style="display:flex;align-items:center;justify-content:center;margin-top:8px">Elegir paquete de cambios (.json)<input id="f-paq" type="file" accept=".json,application/json" hidden></label>
+    <div id="paq-op" class="oculto">
+      <div id="paq-cab" class="caja" style="margin-top:10px"></div>
+      <div id="paq-lista" style="overflow-x:auto"></div>
+      <button class="btn primario" id="paq-aplicar" style="margin-top:10px">Aplicar los cambios marcados</button>
+    </div>
+    <div id="r-paq" class="res"></div>
+  </div>
+
+  <div class="tarjeta">
+    <h2>8. Respaldo</h2>
     <p class="ayuda">Descarga el proyecto como archivo .json. La app puede abrirlo sin conexión a la hoja (por ejemplo, para otra persona o como respaldo).</p>
     <button class="btn" id="respaldo">Descargar archivo del proyecto</button>
     <div id="r-resp" class="res"></div>
@@ -305,6 +317,53 @@ $('#f-sec-tr').onchange = async (e) => {
   }
   res('#r-sec-tr', `${paquetes.length} paquete(s) cargado(s). El equipo los verá en la ficha al actualizar la app.`, true);
   verSecciones((await get('proyecto')).secciones || []);
+};
+
+// ---- paquetes de cambios respaldados por documentos (los prepara Claude con lo que autorizaste) ----
+let paquete = null;
+const valorTxt = (v) => (v === '' || v == null ? '—' : esc(v));
+$('#f-paq').onchange = async (e) => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  $('#paq-op').classList.add('oculto'); paquete = null;
+  let p;
+  try { p = JSON.parse(await f.text()); } catch { return res('#r-paq', `«${f.name}» no es un archivo JSON.`); }
+  if (p.formato !== 'recorrido-cambios/1' || !Array.isArray(p.cambios) || !p.cambios.length) return res('#r-paq', `«${f.name}» no es un paquete de cambios.`);
+  let d;
+  try { d = await get('proyecto'); } catch (er) { return res('#r-paq', 'No se pudo leer el proyecto: ' + er.message); }
+  // valor actual de cada fila, para ver antes → después
+  const actual = {
+    ELEMENTOS: Object.fromEntries((d.elementos || []).map((x) => [String(x.CODIGO).toUpperCase(), x])),
+    PUNTOS: Object.fromEntries((d.puntos || []).map((x) => [String(x.CODIGO).toUpperCase(), x])),
+    CURVAS: Object.fromEntries((d.curvas || []).map((x) => [String(x.N), x])),
+  };
+  paquete = p;
+  $('#paq-cab').innerHTML = `<b>${esc(p.documento || 'Sin documento general')}</b>${p.fecha ? ' · ' + esc(p.fecha) : ''}${p.descripcion ? `<br>${esc(p.descripcion)}` : ''}<br>${p.cambios.length} cambio(s)`;
+  $('#paq-lista').innerHTML = `<table><tr><th></th><th>Qué</th><th>Cambio (actual → nuevo)</th><th>Motivo</th></tr>${p.cambios.map((c, i) => {
+    const hoja = String(c.hoja || '').toUpperCase(), clave = String(c.clave ?? '').toUpperCase(), accion = String(c.accion || 'EDITAR').toUpperCase();
+    const fila = actual[hoja]?.[clave], falta = !fila && accion !== 'NUEVO';
+    const campos = accion === 'ANULAR' ? { ESTADO: 'ANULADO' } : c.campos || {};
+    const lineas = Object.entries(campos).map(([k, v]) => `${esc(k)}: ${valorTxt(fila?.[k])} → <b>${valorTxt(v)}</b>`).join('<br>');
+    return `<tr${falta ? ' style="background:#fdecea"' : ''}><td><input type="checkbox" data-i="${i}" ${falta ? '' : 'checked'}></td>
+      <td>${esc(hoja)}<br><b>${esc(c.clave)}</b>${accion !== 'EDITAR' ? `<br><span class="etq">${esc(accion)}</span>` : ''}${falta ? '<br><span class="ayuda">no existe</span>' : ''}</td>
+      <td>${lineas || '—'}</td><td>${esc(c.motivo || '')}${c.documento ? `<br><span class="ayuda">${esc(c.documento)}</span>` : ''}</td></tr>`;
+  }).join('')}</table>`;
+  $('#paq-op').classList.remove('oculto');
+  res('#r-paq', '', true);
+};
+$('#paq-aplicar').onclick = async () => {
+  if (!paquete) return;
+  const marcados = [...document.querySelectorAll('#paq-lista input[data-i]:checked')].map((x) => paquete.cambios[+x.dataset.i]);
+  if (!marcados.length) return res('#r-paq', 'No marcaste ningún cambio.');
+  if (!confirm(`¿Aplicar ${marcados.length} cambio(s) respaldados por «${paquete.documento || 'los documentos de cada cambio'}»? Quedan en el historial.`)) return;
+  res('#r-paq', 'Aplicando…', true);
+  try {
+    const r = await post({ a: 'cambios_aplicar', documento: paquete.documento || '', cambios: marcados });
+    const malos = r.resultados.filter((x) => !x.ok);
+    res('#r-paq', `${r.aplicados} de ${marcados.length} cambio(s) aplicados.${malos.length ? ' No se aplicaron: ' + malos.map((x) => `${marcados[x.i].clave} (${x.error})`).join('; ') : ' El equipo los verá al actualizar la app.'}`, !malos.length);
+    if (!malos.length) { $('#paq-op').classList.add('oculto'); paquete = null; }
+  } catch (er) { res('#r-paq', 'Error: ' + er.message); }
 };
 
 $('#respaldo').onclick = async () => {

@@ -54,7 +54,8 @@ body:not(.recorrido) #sentido { display: none; }
 /* mapa girado según tu dirección: el contenedor (del tamaño de la diagonal) gira y los rótulos e iconos
    giran al revés para leerse derechos; la flecha del usuario no, porque ya apunta hacia donde vas */
 #mapa.girado { inset: auto; transition: transform .6s ease-out; }
-#mapa.girado .leaflet-marker-icon:not(.mk-yo) > *, #mapa.girado .leaflet-tooltip { rotate: var(--contra, 0deg); transition: rotate .6s ease-out; }
+/* sin animación en los rótulos: animar cientos de ellos a la vez ponía lento el teléfono */
+#mapa.girado .leaflet-marker-icon:not(.mk-yo) > *, #mapa.girado .leaflet-tooltip { rotate: var(--contra, 0deg); }
 #brujula { bottom: calc(156px + env(safe-area-inset-bottom)); font-size: 15px; font-weight: 800; color: var(--mal); }
 #brujula span { display: inline-block; transition: transform .6s ease-out; }
 #brujula span::before { content: '▲'; display: block; font-size: 12px; line-height: 1; margin-bottom: -2px; }
@@ -99,7 +100,8 @@ body.recorrido #mira { display: none; }
 /* curvas: PI = rombo blanco con borde oscuro; PC y PT = rótulos pequeños (de muy cerca) */
 .mk-pi { width: 12px; height: 12px; margin: 1px; transform: rotate(45deg); background: #fff; border: 2px solid #111; box-shadow: 0 0 3px rgba(0,0,0,.6); }
 .etq-pi, .etq-curva { position: absolute; white-space: nowrap; font: 700 11px system-ui, sans-serif; color: #111; text-shadow: 0 0 3px #fff, 0 0 3px #fff, 0 0 3px #fff; }
-.etq-pi { left: 18px; top: -2px; }
+.mk-pi-cont { display: flex; align-items: center; justify-content: center; }
+.etq-pi { left: 26px; top: 6px; }
 .etq-curva { display: none; }
 .muycerca .etq-curva { display: block; }
 .toque-eje { cursor: pointer; }
@@ -240,9 +242,10 @@ body.recorrido #mira { display: none; }
 .trans-img img { display: block; width: 100%; height: auto; max-height: 62vh; object-fit: contain; }
 .trans-ley { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 6px 0 2px; font-size: 12px; color: #4a5560; }
 .trans-ley i { display: inline-block; width: 16px; height: 10px; margin-right: 4px; vertical-align: -1px; border-radius: 2px; }
-.trans-ley i.h-corte { background: repeating-linear-gradient(45deg, #ef6c00 0 1.5px, #fff 1.5px 4px); border: 1px solid #ef6c00; }
-.trans-ley i.h-relleno { background: radial-gradient(#558b2f 30%, transparent 32%) 0 0 / 4px 4px, #f1f8e9; border: 1px solid #7cb342; }
-.trans-ley i.raya { height: 0; border-top: 2px dashed; border-radius: 0; vertical-align: 3px; }
+.trans-ley i.h-corte { background: repeating-linear-gradient(45deg, #e53935 0 1px, #fff 1px 4px); border: 1px solid #e53935; }
+.trans-ley i.h-relleno { background: repeating-linear-gradient(-45deg, #43a047 0 1px, #fff 1px 4px); border: 1px solid #43a047; }
+.trans-ley i.raya { height: 0; border-top: 1.5px dashed; border-radius: 0; vertical-align: 3px; }
+.trans-ley i.linea { height: 0; border-top: 1.5px solid; border-radius: 0; vertical-align: 3px; }
 .punto-color { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: 0; }
 .tabla.vol th { text-align: right; font-size: 13px; color: var(--suave); padding: 4px; }
 .tabla.vol th:first-child, .tabla.vol td:first-child { text-align: left; }

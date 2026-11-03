@@ -9,7 +9,7 @@ import { abrirCamara, componer, ESTILO_BASE } from './camara.js';
 import { abrirVisor, medidas, miniatura, nombreCorto } from './laminas.js';
 import { svgTransversal, tipoSeccion, cotaEn, nombreFuente, colorFuente } from './transversal.js';
 
-const VERSION_APP = '5.0.0';
+const VERSION_APP = '5.1.0';
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const RAD = Math.PI / 180;
@@ -149,6 +149,7 @@ function dibujarProyecto() {
       .bindPopup(() => popupPunto(p), POPUP).addTo(G.bm);
   }
   dibujarObs();
+  S.capasCurva = new Map(); // G.curvas quedó vacío arriba
   if (mapa.hasLayer(G.curvas)) dibujarCurvas();
 }
 
@@ -166,7 +167,7 @@ function leerPuntos(datos) {
     return {
       codigo: String(r.CODIGO), anterior: r.CODIGO_ANTERIOR || '', tipo: String(r.TIPO || 'BM').toUpperCase(), orden: r.ORDEN || '',
       E, N, cota: r.COTA === '' || r.COTA == null ? null : +r.COTA, estado: String(r.ESTADO || 'VIGENTE').toUpperCase(),
-      fuente: r.FUENTE || '', fecha: r.FECHA || '', obs: r.OBS || '', lat, lon, prog: u?.prog ?? null, off: u?.off ?? null,
+      fuente: r.FUENTE || '', fecha: r.FECHA || '', obs: r.OBS || '', documento: r.DOCUMENTO || '', lat, lon, prog: u?.prog ?? null, off: u?.off ?? null,
     };
   }).sort((a, b) => (a.prog ?? 0) - (b.prog ?? 0));
 }
@@ -188,7 +189,10 @@ function popupPunto(p) {
     <div style="font-variant-numeric:tabular-nums;margin-top:4px">E ${p.E.toFixed(3)} · N ${p.N.toFixed(3)}${p.cota != null ? `<br>Cota ${p.cota.toFixed(3)} m` : ''}</div>
     ${p.prog != null ? `<div>Km ${fmtProg(p.prog)} · ${fmtLadoProg(p.off)} del eje</div>` : ''}
     ${mi ? `<div><b>Estás a ${mi.txt}</b></div>` : ''}
-    <div class="fila" style="margin-top:6px"><button class="btn crece" data-a="copiar">Copiar coordenadas</button>${p.prog != null ? '<button class="btn crece" data-a="ficha">Ficha Km</button>' : ''}</div>`;
+    ${p.documento ? `<div class="ayuda">Según: <b>${esc(p.documento)}</b></div>` : ''}
+    <div class="fila" style="margin-top:6px"><button class="btn crece" data-a="copiar">Copiar coordenadas</button>${p.prog != null ? '<button class="btn crece" data-a="ficha">Ficha Km</button>' : ''}</div>
+    ${proyActual()?.url ? '<div class="fila" style="margin-top:6px"><button class="btn crece" data-a="hist">🕘 Historial</button></div>' : ''}`;
+  d.querySelector('[data-a="hist"]')?.addEventListener('click', () => { mapa.closePopup(); verHistorialDatos('PUNTOS', p.codigo, p.codigo); });
   d.querySelector('[data-a="copiar"]').onclick = async () => {
     const t = `${p.codigo}\tE ${p.E.toFixed(4)}\tN ${p.N.toFixed(4)}${p.cota != null ? `\tZ ${p.cota.toFixed(4)}` : ''}`;
     try { await navigator.clipboard.writeText(t); mostrarAviso('Coordenadas copiadas', 'info'); } catch { mostrarAviso(t, 'info'); }
@@ -232,7 +236,7 @@ function leerCurvas(datos) {
   return (datos.curvas || []).map((r) => ({
     n: n(r.N), pc: n(r.PROG_PC), pi: n(r.PROG_PI), pt: n(r.PROG_PT), izq: String(r.SENTIDO || '').toUpperCase().startsWith('I'),
     R: n(r.R), delta: n(r.DELTA), T: n(r.T), Lc: n(r.LC), E: n(r.E), cuerda: n(r.CUERDA), M: n(r.M), tAntes: n(r.TANGENTE_ANTES),
-    piE: n(r.PI_E), piN: n(r.PI_N), pcE: n(r.PC_E), pcN: n(r.PC_N), ptE: n(r.PT_E), ptN: n(r.PT_N), obs: r.OBS || '',
+    piE: n(r.PI_E), piN: n(r.PI_N), pcE: n(r.PC_E), pcN: n(r.PC_N), ptE: n(r.PT_E), ptN: n(r.PT_N), obs: r.OBS || '', documento: r.DOCUMENTO || '',
   })).filter((c) => c.pc != null && c.pt != null && c.R).sort((a, b) => a.pc - b.pc);
 }
 const curvaDe = (prog) => S.curvas.find((c) => prog >= c.pc - 0.5 && prog <= c.pt + 0.5) || null;
@@ -253,35 +257,55 @@ function tablaCurva(c) {
     <tr><td>Flecha (M)</td><td>${m2(c.M)}</td></tr>
     <tr><td>Tangente antes de la curva</td><td>${m2(c.tAntes)}</td></tr>
     ${c.piE != null ? `<tr><td>Coordenadas del PI</td><td>E ${c.piE.toFixed(3)}<br>N ${c.piN.toFixed(3)}</td></tr>` : ''}
-  </table>${c.obs ? `<p class="ayuda">${esc(c.obs)}.</p>` : ''}`;
+  </table>${c.obs ? `<p class="ayuda">${esc(c.obs)}.</p>` : ''}${c.documento ? `<p class="ayuda">Según: <b>${esc(c.documento)}</b></p>` : ''}`;
 }
 
-// En el mapa, de cerca: las tangentes a rayas hasta el PI y las marcas del PC y el PT. Solo las curvas a la vista,
-// para no cargar el teléfono con las 546 de la obra.
+// En el mapa, de cerca: las tangentes a rayas hasta el PI y las marcas del PC y el PT. Solo las curvas cercanas a la
+// vista, para no cargar el teléfono con las 546 de la obra. Cada curva se dibuja una vez y se quita cuando queda lejos:
+// antes se borraban y redibujaban todas en cada movimiento del mapa (cada segundo al seguirte con el GPS, o cuando el
+// mapa se corría para mostrar el cuadro), y el cuadro de un PI se cerraba apenas se abría.
 let curvasAuto = true;
 mapa.on('overlayremove', (e) => { if (e.layer === G.curvas) curvasAuto = false; });
 mapa.on('zoomend', () => { if (!curvasAuto) return; if (mapa.getZoom() >= 16) G.curvas.addTo(mapa); else G.curvas.remove(); });
 mapa.on('moveend zoomend overlayadd', () => { if (mapa.hasLayer(G.curvas)) dibujarCurvas(); });
+S.capasCurva = new Map(); // N de la curva → su grupo de capas en el mapa
+
+function popupCurva(c) {
+  const d = document.createElement('div');
+  d.innerHTML = `<h3>Curva ${c.n} · a la ${c.izq ? 'izquierda' : 'derecha'}</h3>${tablaCurva(c)}
+    <div class="fila"><button class="btn crece" data-a="ficha">Ficha en el PC</button>${proyActual()?.url ? '<button class="btn crece" data-a="hist">🕘 Historial</button>' : ''}</div>`;
+  d.querySelector('[data-a="ficha"]').onclick = () => { mapa.closePopup(); fichaProgresiva(c.pc + Math.min(1, c.Lc / 2)); };
+  d.querySelector('[data-a="hist"]')?.addEventListener('click', () => { mapa.closePopup(); verHistorialDatos('CURVAS', c.n, `curva ${c.n}`); });
+  return d;
+}
+
+function capaCurva(c) {
+  const g = L.layerGroup(), [pi, pc, pt] = c.ll;
+  L.polyline([pc, pi, pt], { color: '#fff', weight: 1.5, opacity: .9, dashArray: '5 5', interactive: false }).addTo(g);
+  for (const [p, t] of [[pc, 'PC'], [pt, 'PT']]) {
+    // el PC y el PT también abren el cuadro de la curva
+    L.circleMarker(p, { radius: 6, color: '#111', weight: 2, fillColor: '#fff', fillOpacity: 1 }).bindPopup(() => popupCurva(c), POPUP).addTo(g);
+    L.marker(p, { icon: L.divIcon({ className: '', html: `<div class="etq-curva">${t}-${c.n}</div>`, iconSize: null, iconAnchor: [-8, 8] }), interactive: false }).addTo(g);
+  }
+  L.marker(pi, { icon: L.divIcon({ className: 'mk-pi-cont', html: `<div class="mk-pi"></div><div class="etq-pi">PI-${c.n} · R ${Math.round(c.R)}</div>`, iconSize: [28, 28], iconAnchor: [14, 14], popupAnchor: [0, -10] }) })
+    .bindPopup(() => popupCurva(c), POPUP).addTo(g);
+  return g;
+}
+
 function dibujarCurvas() {
-  G.curvas.clearLayers();
-  if (!S.eje || !S.curvas.length || mapa.getZoom() < 15) return;
-  const vista = mapa.getBounds().pad(0.3), ll = (E, N) => utmALatLon(E, N, S.eje.zona, S.eje.sur);
+  if (!S.eje || !S.curvas.length || mapa.getZoom() < 15) { G.curvas.clearLayers(); S.capasCurva.clear(); return; }
+  const vista = mapa.getBounds().pad(0.5), lejos = mapa.getBounds().pad(1.5);
+  const ll = (E, N) => utmALatLon(E, N, S.eje.zona, S.eje.sur);
   for (const c of S.curvas) {
     if (c.piE == null) continue;
-    const pi = ll(c.piE, c.piN), pc = ll(c.pcE, c.pcN), pt = ll(c.ptE, c.ptN);
-    if (![pi, pc, pt].some((p) => vista.contains(p))) continue;
-    L.polyline([pc, pi, pt], { color: '#fff', weight: 1.5, opacity: .9, dashArray: '5 5', interactive: false }).addTo(G.curvas);
-    for (const [p, t] of [[pc, 'PC'], [pt, 'PT']]) {
-      L.circleMarker(p, { radius: 4, color: '#111', weight: 2, fillColor: '#fff', fillOpacity: 1, interactive: false }).addTo(G.curvas);
-      L.marker(p, { icon: L.divIcon({ className: '', html: `<div class="etq-curva">${t}-${c.n}</div>`, iconSize: null, iconAnchor: [-6, 8] }), interactive: false }).addTo(G.curvas);
+    c.ll ||= [ll(c.piE, c.piN), ll(c.pcE, c.pcN), ll(c.ptE, c.ptN)];
+    const g = S.capasCurva.get(c.n);
+    if (!g && c.ll.some((p) => vista.contains(p))) {
+      const nueva = capaCurva(c);
+      S.capasCurva.set(c.n, nueva); G.curvas.addLayer(nueva);
+    } else if (g && !c.ll.some((p) => lejos.contains(p)) && !g.getLayers().some((x) => x.isPopupOpen?.())) {
+      G.curvas.removeLayer(g); S.capasCurva.delete(c.n);
     }
-    L.marker(pi, { icon: L.divIcon({ className: '', html: `<div class="mk-pi"></div><div class="etq-pi">PI-${c.n} · R ${Math.round(c.R)}</div>`, iconSize: [14, 14], iconAnchor: [7, 7], popupAnchor: [0, -8] }) })
-      .bindPopup(() => {
-        const d = document.createElement('div');
-        d.innerHTML = `<h3>Curva ${c.n} · a la ${c.izq ? 'izquierda' : 'derecha'}</h3>${tablaCurva(c)}<button class="btn" data-a="ficha">Ficha en el PC</button>`;
-        d.querySelector('[data-a="ficha"]').onclick = () => { mapa.closePopup(); fichaProgresiva(c.pc + Math.min(1, c.Lc / 2)); };
-        return d;
-      }, POPUP).addTo(G.curvas);
   }
 }
 
@@ -480,6 +504,15 @@ function refrescarFichaSecciones(error = '') {
 }
 
 const fmtCota = (z) => (z == null ? '—' : z.toFixed(2));
+// Elementos de obra que tocan la sección: los tramos que pasan por la progresiva (cunetas, barreras, muros…) y los
+// puntuales a menos de 15 m (alcantarillas, badenes, puentes…); d > 0 = adelante en el sentido de la progresiva
+function elementosEnSeccion(p) {
+  return S.elementos.filter((e) => e.estado !== 'ANULADO').map((e) => {
+    const a = Math.min(e.ini, e.fin ?? e.ini), b = Math.max(e.ini, e.fin ?? e.ini), tramo = e.fin != null && b - a > 1;
+    return { tipo: e.tipo, codigo: e.codigo, desc: descSinLado(e.desc), lado: e.lado, tramo, d: p < a ? a - p : p > b ? b - p : 0, color: colorTipo(e.tipo) };
+  }).filter((x) => (x.tramo ? x.d === 0 : Math.abs(x.d) <= 15)).sort((x, y) => Math.abs(x.d) - Math.abs(y.d));
+}
+
 function pintarTransversal(error = '') {
   const c = $('#fk-trans');
   if (!c || !S.fichaProg) return;
@@ -496,8 +529,9 @@ function pintarTransversal(error = '') {
   const tipo = tipoSeccion(s);
   // la lámina típica la elige la sección (corte, relleno o media ladera); no se cambia a mano
   if (S.fichaProg.tipo !== tipo) { S.fichaProg.tipo = tipo; S.lamSel = laminaParaTipo(tipo) || S.lamSel; }
-  // en la ficha, la zona de la obra; en el visor, todo el ancho levantado
-  const svg = svgTransversal(pri, otras), mini = svgTransversal(pri, otras, { recorte: true });
+  // en la ficha, la zona de la obra; en el visor, todo el ancho levantado; con los elementos de obra de esa progresiva
+  const elementos = elementosEnSeccion(s.p);
+  const svg = svgTransversal(pri, otras, { elementos }), mini = svgTransversal(pri, otras, { recorte: true, elementos });
   if (S.transURL) URL.revokeObjectURL(S.transURL);
   S.transURL = URL.createObjectURL(new Blob([mini], { type: 'image/svg+xml' }));
   const ct = s.ct ?? cotaEn(s.tn, 0), cr = s.cr ?? cotaEn(s.sr, 0), h = ct != null && cr != null ? ct - cr : null;
@@ -510,7 +544,7 @@ function pintarTransversal(error = '') {
   c.innerHTML = `
     <button class="lam-ver trans-ver"><span class="trans-img"><img src="${S.transURL}" alt="Sección transversal Km ${fmtProg(s.p)}"></span>
       <span class="lam-pie"><span>Km ${fmtProg(s.p)} · ${esc(nombreFuente(pri.fuente))}${Math.abs(s.p - prog) > 0.5 ? ` (la más cercana a ${fmtProg(prog)})` : ''}</span><b>⤢ Ampliar</b></span></button>
-    <div class="trans-ley"><span><i style="background:${colorFuente(pri.fuente)}"></i>Terreno</span><span><i style="background:#0d47a1"></i>Proyecto</span>
+    <div class="trans-ley"><span><i class="raya" style="border-color:${colorFuente(pri.fuente)}"></i>Terreno</span><span><i class="linea" style="border-color:#1565c0"></i>Proyecto</span>
       <span><i class="h-corte"></i>Corte</span><span><i class="h-relleno"></i>Relleno</span>${otras.map((o) => `<span><i class="raya" style="border-color:${colorFuente(o.fuente)}"></i>${esc(nombreFuente(o.fuente))}</span>`).join('')}</div>
     <table class="tabla">
       <tr><td>Tipo de sección</td><td>${tipo === 'a nivel' ? 'A nivel' : tipo.charAt(0).toUpperCase() + tipo.slice(1)}</td></tr>
@@ -664,6 +698,7 @@ function popupElemento(e) {
     ${movido(e) ? `<br><span class="ayuda">En el expediente: Km ${fmtUbic(e.iniExp, e.finExp)}${e.ladoExp ? ' ' + e.ladoExp : ''}</span>` : ''}
     ${e.origen === 'NUEVO' ? '<br><span class="ayuda">No está en el expediente (agregado en obra)</span>' : ''}
     ${e.obs ? `<p class="ayuda">${esc(e.obs)}</p>` : ''}
+    ${e.documento ? `<br><span class="ayuda">Según: <b>${esc(e.documento)}</b></span>` : ''}
     ${e.actualizadoPor ? `<br><span class="ayuda">Último cambio: ${esc(e.actualizadoPor)}${e.actualizado ? ' · ' + fechaCorta(e.actualizado) : ''}</span>` : ''}
     <div class="fila" style="margin-top:8px"><button class="btn primario crece" data-a="obs">＋ Observación</button><button class="btn crece" data-a="ficha">Ficha Km</button></div>
     ${editar || proyActual()?.url ? `<div class="fila" style="margin-top:6px">${editar ? '<button class="btn crece" data-a="editar">✎ Editar / mover</button>' : ''}
@@ -692,7 +727,7 @@ function leerElementos(filas) {
     lado: String(e.LADO || '').toUpperCase(), desc: String(e.DESCRIPCION || nombreTipo(e.TIPO)),
     estado: String(e.ESTADO || 'PENDIENTE'), obs: e.OBS, origen: e.ORIGEN || '',
     iniExp: numONull(e.PROG_INI_EXP), finExp: numONull(e.PROG_FIN_EXP), ladoExp: String(e.LADO_EXP || '').toUpperCase(),
-    actualizado: e.ACTUALIZADO || '', actualizadoPor: e.ACTUALIZADO_POR || '', pendiente: !!e._pend,
+    actualizado: e.ACTUALIZADO || '', actualizadoPor: e.ACTUALIZADO_POR || '', documento: e.DOCUMENTO || '', pendiente: !!e._pend,
   })).sort((a, b) => a.ini - b.ini);
 }
 
@@ -859,6 +894,23 @@ function elegirEnMapa(texto, alTerminar, cerca = null) {
   const fin = (u) => { mapa.off('move', leer); b.remove(); document.body.classList.remove('eligiendo'); alTerminar(u); };
   b.querySelector('[data-a="si"]').onclick = () => { const m = mapa.getCenter(); fin(ubicarLatLon(m.lat, m.lng)); };
   b.querySelector('[data-a="no"]').onclick = () => fin(null);
+}
+
+// Historial de un punto de control o de una curva (hoja CAMBIOS_DATOS): cada cambio con su documento
+async function verHistorialDatos(nombreHoja, clave, titulo) {
+  const p = proyActual();
+  const cont = hoja(`Historial ${titulo}`, '<p class="ayuda">Cargando…</p>');
+  if (!p?.url) { cont.innerHTML = '<p class="ayuda">Proyecto de archivo: no tiene historial en el servidor.</p>'; return; }
+  if (!navigator.onLine) { cont.innerHTML = '<p class="ayuda">Necesitas internet para ver el historial guardado en el servidor.</p>'; return; }
+  try {
+    const { cambios } = await api(p, S.sesion).llamar('datos_historial', { hoja: nombreHoja, clave });
+    cont.innerHTML = cambios.map((h) => `<div class="hist"><b>${esc(ACCION_ELEM[h.accion] || h.accion)}</b> · ${fechaCorta(h.fecha)} · ${esc(h.nombre)}
+        ${h.antes ? `<div class="s">Antes: ${esc(h.antes)}</div>` : ''}<div class="s">Después: ${esc(h.despues)}</div>
+        ${h.motivo ? `<div>Motivo: ${esc(h.motivo)}</div>` : ''}${h.documento ? `<div>Documento: <b>${esc(h.documento)}</b></div>` : ''}</div>`).join('')
+      || '<p class="ayuda">Sin cambios registrados: está como en el expediente.</p>';
+  } catch (er) {
+    if (!(await manejarAcceso(er))) cont.innerHTML = `<p class="ayuda">No se pudo cargar el historial: ${esc(er.message)}</p>`;
+  }
 }
 
 async function verHistorialElem(e) {
@@ -1167,9 +1219,10 @@ function actualizarGiro() {
     return;
   }
   if (!el.classList.contains('girado')) { mapa.closePopup(); el.classList.add('girado'); medirGiro(); }
-  // el giro más corto (de 359° a 1° son 2°, no una vuelta); los cambios de menos de 3° no se notan y hacen temblar el mapa
+  // el giro más corto (de 359° a 1° son 2°, no una vuelta); los cambios de menos de 6° no se notan y, con el ruido del
+  // GPS, harían girar el mapa (y todos sus rótulos) cada segundo
   const d = ((-rumboActual() - S.giro) % 360 + 540) % 360 - 180;
-  if (Math.abs(d) < 3 && el.style.transform) return;
+  if (Math.abs(d) < 6 && el.style.transform) return;
   S.giro += d;
   el.style.transform = `rotate(${S.giro}deg)`;
   el.style.setProperty('--contra', `${-S.giro}deg`);
@@ -1177,14 +1230,34 @@ function actualizarGiro() {
   $('#brujula span').style.transform = `rotate(${S.giro}deg)`;
 }
 if (window.ResizeObserver) new ResizeObserver(() => { if (mapa.getContainer().classList.contains('girado')) medirGiro(); }).observe(marco);
-// primer toque con el mapa girado: vuelve al norte (el arrastre sigue normal) y se descarta el clic de ese toque,
-// que ya no cae donde se tocó
+// Primer toque con el mapa girado: vuelve al norte (el arrastre sigue normal) y se descarta el clic de ese toque, que
+// ya no cae donde se tocó. Pero si se tocó un icono (elemento, punto, PI…) se abre su cuadro, y si se tocó la vía, su
+// ficha: antes había que tocar dos veces y parecía que la app no respondía.
 let tragarClic = 0;
-const tocarGirado = () => {
+const capaDe = (el) => {
+  let hallada = null;
+  const buscar = (g) => g.eachLayer((x) => { if (hallada) return; if (x.eachLayer) buscar(x); else if (x._icon === el || x._path === el) hallada = x; });
+  [G.elem, G.bm, G.obs, G.curvas].forEach((g) => { if (!hallada && mapa.hasLayer(g)) buscar(g); });
+  return hallada;
+};
+// punto del mapa bajo el dedo con el contenedor girado (Leaflet no sabe que está girado); el ángulo es el que tiene
+// en ese instante (puede estar a mitad del giro animado), no el final
+function latLngGirado(x, y) {
+  const el = mapa.getContainer(), r = el.getBoundingClientRect(), t = new DOMMatrix(getComputedStyle(el).transform), a = -Math.atan2(t.b, t.a);
+  const dx = x - (r.left + r.width / 2), dy = y - (r.top + r.height / 2);
+  return mapa.containerPointToLatLng([el.offsetWidth / 2 + dx * Math.cos(a) - dy * Math.sin(a), el.offsetHeight / 2 + dx * Math.sin(a) + dy * Math.cos(a)]);
+}
+const tocarGirado = (e) => {
   if (!mapa.getContainer().classList.contains('girado')) return;
+  const blanco = e.target.closest?.('.leaflet-marker-icon, path.leaflet-interactive');
+  const capa = blanco && !blanco.classList.contains('toque-eje') ? capaDe(blanco) : null;
+  const x = e.clientX ?? e.touches?.[0]?.clientX, y = e.clientY ?? e.touches?.[0]?.clientY;
+  const enVia = blanco?.classList.contains('toque-eje') && x != null ? latLngGirado(x, y) : null;
   tragarClic = Date.now() + 500;
   setSeguir(false);
-  mostrarAviso('Mapa con el norte arriba para que lo explores. Toca ◎ para volver a seguirte', 'info');
+  if (capa?.getPopup?.()) setTimeout(() => capa.openPopup(), 80);
+  else if (enVia) setTimeout(() => fichaProgresiva(ubicarLatLon(enVia.lat, enVia.lng).prog), 80);
+  else mostrarAviso('Mapa con el norte arriba para que lo explores. Toca ◎ para volver a seguirte', 'info');
 };
 ['pointerdown', 'touchstart', 'mousedown', 'wheel'].forEach((t) => mapa.getContainer().addEventListener(t, tocarGirado, { capture: true, passive: true }));
 mapa.getContainer().addEventListener('click', (e) => { if (Date.now() < tragarClic) { e.stopPropagation(); e.preventDefault(); } }, { capture: true });
