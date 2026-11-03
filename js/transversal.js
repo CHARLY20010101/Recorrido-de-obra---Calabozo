@@ -35,8 +35,12 @@ export function cotaEn(flat, x) {
 // principal: {s, fuente}; otras: terrenos de otras fuentes en la misma progresiva, para comparar.
 // recorte: solo la zona de la obra (plataforma, cunetas y taludes) con unos metros de terreno a cada lado,
 // para que en la ficha se lea bien; sin recorte, todo el ancho levantado (para el visor).
-export function svgTransversal(principal, otras = [], { recorte = false } = {}) {
-  const s = principal.s, K = 10; // 10 unidades por metro
+// ex: exageración vertical (5 = la altura se dibuja 5 veces más grande que el ancho), para que el corte y el
+// relleno se lean; los rótulos siguen en metros reales.
+export const EXAGERACION = 5;
+const PASOS_Z = [0.2, 0.5, 1, 2, 5, 10];
+export function svgTransversal(principal, otras = [], { recorte = false, ex = EXAGERACION } = {}) {
+  const s = principal.s, K = 10, KZ = K * ex; // 10 unidades por metro en horizontal, 10 × ex en vertical
   const obra = [s.sr, ...(s.corte || []), ...(s.relleno || []), ...(s.sb || [])].flatMap(pares);
   const todas = [s.tn, ...otras.map((o) => o.s.tn)].flatMap(pares).concat(obra);
   if (!todas.length) return '';
@@ -50,15 +54,17 @@ export function svgTransversal(principal, otras = [], { recorte = false } = {}) 
   for (const f of [s.tn, ...otras.map((o) => o.s.tn)]) { // el terreno en los bordes del recorte también cuenta
     for (const x of [x0, x1]) { const z = cotaEn(f, x); if (z != null) { z0 = Math.min(z0, z); z1 = Math.max(z1, z); } }
   }
-  // grilla de 2 m (o 5 m si la sección es muy alta), con margen para los rótulos
+  // grilla horizontal de 1, 2 o 5 m; la vertical, con un paso que se vea parecido una vez exagerado
   const paso = z1 - z0 > 30 || x1 - x0 > 60 ? 5 : x1 - x0 < 20 ? 1 : 2;
+  const pasoZ = PASOS_Z.find((p) => p * ex >= paso * 0.9) || 10;
   x0 = Math.floor(x0 / paso) * paso; x1 = Math.ceil(x1 / paso) * paso;
-  z0 = Math.floor((z0 - 0.5) / paso) * paso; z1 = Math.ceil((z1 + 0.5) / paso) * paso;
-  const mx = 3.2, mb = 2.2, mt = 0.8; // márgenes en metros: izquierda (cotas), abajo (distancias), arriba
-  const W = (x1 - x0 + mx + 0.8) * K, H = (z1 - z0 + mb + mt) * K;
-  const X = (x) => ((x - x0 + mx) * K).toFixed(1), Y = (z) => ((z1 - z + mt) * K).toFixed(1);
+  z0 = Math.floor((z0 - 0.5 / ex) / pasoZ) * pasoZ; z1 = Math.ceil((z1 + 0.5 / ex) / pasoZ) * pasoZ;
+  const mx = 3.6, mb = 2.2, mt = 1.6; // márgenes en unidades de dibujo / K: izquierda (cotas), abajo (distancias), arriba
+  const W = (x1 - x0 + mx + 0.8) * K, H = (z1 - z0) * KZ + (mb + mt) * K;
+  const X = (x) => ((x - x0 + mx) * K).toFixed(1), Y = (z) => ((z1 - z) * KZ + mt * K).toFixed(1);
   const pl = (flat) => pares(flat).map(([x, z]) => `${X(x)},${Y(z)}`).join(' ');
   const fs = Math.max(5, Math.min(9, (x1 - x0) / 4.5)); // tamaño de letra en unidades (≈ 0.5 a 0.9 m)
+  const dec = pasoZ < 1 ? 1 : 0;
   const out = [];
   out.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W.toFixed(0)} ${H.toFixed(0)}" width="${W.toFixed(0)}" height="${H.toFixed(0)}" font-family="Arial, sans-serif">`);
   out.push(`<defs>
@@ -71,13 +77,15 @@ export function svgTransversal(principal, otras = [], { recorte = false } = {}) 
     out.push(`<line x1="${X(x)}" y1="${Y(z1)}" x2="${X(x)}" y2="${Y(z0)}" stroke="${x === 0 ? '#c62828' : '#dfe4e8'}" stroke-width="${x === 0 ? 1.2 : .8}"${x === 0 ? ' stroke-dasharray="10 4 2 4"' : ''}/>`);
     out.push(`<text x="${X(x)}" y="${(+Y(z0) + fs * 1.3).toFixed(1)}" font-size="${fs}" text-anchor="middle" fill="#455a64">${x}</text>`);
   }
-  for (let z = z0; z <= z1 + 1e-6; z += paso) {
+  for (let i = 0, z = z0; z <= z1 + 1e-6; i++, z = z0 + i * pasoZ) {
     out.push(`<line x1="${X(x0)}" y1="${Y(z)}" x2="${X(x1)}" y2="${Y(z)}" stroke="#dfe4e8" stroke-width=".8"/>`);
-    out.push(`<text x="${(+X(x0) - fs * .4).toFixed(1)}" y="${(+Y(z) + fs * .35).toFixed(1)}" font-size="${fs}" text-anchor="end" fill="#455a64">${z}</text>`);
+    out.push(`<text x="${(+X(x0) - fs * .4).toFixed(1)}" y="${(+Y(z) + fs * .35).toFixed(1)}" font-size="${fs}" text-anchor="end" fill="#455a64">${z.toFixed(dec)}</text>`);
   }
-  out.push(`<rect x="${X(x0)}" y="${Y(z1)}" width="${((x1 - x0) * K).toFixed(1)}" height="${((z1 - z0) * K).toFixed(1)}" fill="none" stroke="#90a4ae" stroke-width="1"/>`);
+  const alto = ((z1 - z0) * KZ).toFixed(1);
+  out.push(`<rect x="${X(x0)}" y="${Y(z1)}" width="${((x1 - x0) * K).toFixed(1)}" height="${alto}" fill="none" stroke="#90a4ae" stroke-width="1"/>`);
+  if (ex !== 1) out.push(`<text x="${X(x1)}" y="${(fs * 1.1).toFixed(1)}" font-size="${fs * .9}" text-anchor="end" fill="#455a64">Esc. V = ${ex} × H</text>`);
   // el dibujo se corta en el marco de la grilla (con recorte, el terreno sigue más allá)
-  out.push(`<clipPath id="marco"><rect x="${X(x0)}" y="${Y(z1)}" width="${((x1 - x0) * K).toFixed(1)}" height="${((z1 - z0) * K).toFixed(1)}"/></clipPath><g clip-path="url(#marco)">`);
+  out.push(`<clipPath id="marco"><rect x="${X(x0)}" y="${Y(z1)}" width="${((x1 - x0) * K).toFixed(1)}" height="${alto}"/></clipPath><g clip-path="url(#marco)">`);
   // corte y relleno (achurados como en el plano)
   for (const c of s.corte || []) out.push(`<polygon points="${pl(c)}" fill="url(#pc)" stroke="#ef6c00" stroke-width=".8"/>`);
   for (const c of s.relleno || []) out.push(`<polygon points="${pl(c)}" fill="#f1f8e9" stroke="#7cb342" stroke-width=".8"/><polygon points="${pl(c)}" fill="url(#pr)"/>`);

@@ -8,11 +8,8 @@ import { leerSecciones, seccionEn, svgSeccion } from './seccion.js';
 import { abrirCamara, componer, ESTILO_BASE } from './camara.js';
 import { abrirVisor, medidas, miniatura, nombreCorto } from './laminas.js';
 import { svgTransversal, tipoSeccion, cotaEn, nombreFuente, colorFuente } from './transversal.js';
-import { leerPartidas, leerMetrados, avance, cuenta, porVerificar, LADOS_MET, grupoDe, calcular, filasResumen, filasDetalle } from './metrados.js';
-import { libroXlsx } from './xlsx.js';
-import { preparar, cerradas, contratoCompleto, cdContrato, filasExcel, r2 } from './valorizacion.js';
 
-const VERSION_APP = '4.0.0';
+const VERSION_APP = '5.0.0';
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const RAD = Math.PI / 180;
@@ -22,22 +19,23 @@ const AJUSTES_BASE = {
   nombre: '', voz: true, vibrar: true, pantalla: true,
   cada: 100, distAviso: 50, fueraEje: 40, tipos: null, // null = todos
   fotoLogo: true, fotoMapa: true, fotoBrujula: true, // qué se imprime en las fotos
+  girarMapa: true, // al seguirte en la vía, el mapa gira para que lo de adelante quede arriba
   estiloFoto: null, // opacidades del sello (null = ESTILO_BASE)
 };
 const CATEGORIAS = ['Calidad', 'Seguridad', 'Avance', 'Medio ambiente', 'Topografía', 'Otro'];
 const ESTADOS_OBS = ['ABIERTA', 'EN PROCESO', 'LEVANTADA', 'ANULADA'];
+// colores según la función (agua en azules, seguridad en naranja y amarillo, tierra en ocre…), como TIPOS_BASE de Codigo.gs
 const TIPOS_BASE = {
-  ALC: ['Alcantarilla', '#1e88e5'], BAD: ['Badén', '#8e24aa'], PTE: ['Puente / pontón', '#d32f2f'],
-  CUN: ['Cuneta', '#00897b'], BAR: ['Barrera de seguridad', '#f9a825'], DME: ['DME', '#6d4c41'],
-  AGU: ['Fuente de agua', '#039be5'], PAT: ['Patio de máquinas', '#546e7a'], MCA: ['MCA', '#ef6c00'],
-  MUR: ['Muro', '#5d4037'], SEN: ['Señalización', '#7cb342'], OTR: ['Otro', '#757575'],
+  ALC: ['Alcantarilla', '#2962ff'], BAD: ['Badén', '#00bcd4'], PTE: ['Puente / pontón', '#e53935'],
+  CUN: ['Cuneta', '#29b6f6'], BAR: ['Barrera de seguridad', '#ff6d00'], DME: ['DME', '#c68a3c'],
+  AGU: ['Fuente de agua', '#0d47a1'], PAT: ['Patio de máquinas', '#8e24aa'], MCA: ['MCA', '#78909c'],
+  MUR: ['Muro', '#a1887f'], SEN: ['Señalización', '#ffd600'], OTR: ['Otro', '#616161'],
 };
 
 const S = {
   proyectos: [], actual: null, datos: null, eje: null, tipos: {}, elementos: [], puntos: [], secciones: [],
   laminas: [], lamCache: {}, lamURL: {}, lamSel: null, lamFirma: '', elemPend: [],
-  secJuegos: [], secCache: {}, secFirma: '', transURL: null,
-  partidas: [], metServ: [], metPend: [], metrados: [], metVer: '', contrato: null, valServ: [],
+  secJuegos: [], secCache: {}, secFirma: '', transURL: null, curvas: [], actividades: [],
   ajustes: { ...AJUSTES_BASE }, obs: [],
   pos: null, u: null, watch: null, pausado: false, gpsError: '', enVia: false, seguir: true, sim: null, wake: null,
   hist: [], dir: 1, ultTramo: null, avisados: new Set(), fueraCont: 0, avisoFuera: false,
@@ -53,8 +51,10 @@ const autorizado = () => !proyActual()?.url || S.sesion?.estado === 'AUTORIZADO'
 
 // ================= mapa =================
 const mapa = L.map('mapa', { zoomControl: false, attributionControl: true }).setView([-5.1, -78.9], 12);
-// la mira va dentro del mapa: así marca el centro real aunque la barra de arriba cambie de alto
-mapa.getContainer().appendChild($('#mira'));
+// el marco del mapa recibe la mira y los controles de Leaflet: así no giran cuando el mapa gira (ver actualizarGiro)
+const marco = $('#mapa-marco');
+marco.classList.add('leaflet-container');
+marco.appendChild($('#mira'));
 // si la barra de arriba crece o se achica, el mapa recalcula su centro sin moverse del punto que mirabas
 if (window.ResizeObserver) new ResizeObserver(() => mapa.invalidateSize({ animate: false })).observe(mapa.getContainer());
 const capasBase = {
@@ -71,17 +71,20 @@ const G = {
   elem: L.layerGroup().addTo(mapa), bm: L.layerGroup(), obs: L.layerGroup().addTo(mapa), yo: L.layerGroup().addTo(mapa),
 };
 G.marca = L.layerGroup().addTo(mapa); // punto de la ficha de progresiva abierta
-G.avance = L.layerGroup(); // tramos con metrados ejecutados (solo Técnico o más)
+G.curvas = L.layerGroup(); // PC, PI y PT de las curvas (de cerca)
 const capas = L.control.layers(capasBase, {
   'Elementos de obra': G.elem, 'Observaciones': G.obs, 'Puntos de control (BM)': G.bm, 'Marcas cada 100 m': G.cien,
+  'Curvas (PC, PI, PT)': G.curvas,
 }, { position: 'topright' }).addTo(mapa);
 L.control.zoom({ position: 'topleft' }).addTo(mapa);
 L.control.scale({ imperial: false, position: 'bottomleft' }).addTo(mapa);
+marco.appendChild(mapa.getContainer().querySelector('.leaflet-control-container'));
 let cienAuto = true;
 mapa.on('overlayremove', (e) => { if (e.layer === G.cien) cienAuto = false; });
 const zoomClases = () => {
   mapa.getContainer().classList.toggle('lejos', mapa.getZoom() < 14);
   mapa.getContainer().classList.toggle('cerca', mapa.getZoom() >= 16);
+  mapa.getContainer().classList.toggle('muycerca', mapa.getZoom() >= 17);
 };
 mapa.on('zoomend', zoomClases);
 zoomClases();
@@ -92,23 +95,30 @@ mapa.on('zoomend', () => {
 mapa.on('dragstart', () => { if (S.enVia) setSeguir(false); });
 mapa.on('moveend', () => { if (!S.enVia) mostrarCentro(); });
 
+// Ventanas de los elementos, puntos y observaciones con un ancho mínimo: si no, Leaflet las ajusta al texto
+// y con códigos cortos (ALC36-01) los botones quedaban apretados y partidos
+const POPUP = { minWidth: 260, maxWidth: 300, autoPanPadding: [16, 16] };
+
 function dibujarProyecto() {
   Object.values(G).forEach((g) => g !== G.yo && g.clearLayers());
   if (!S.eje) return;
   const ll = S.ejeLL;
   L.polyline(ll, { color: '#000', weight: 7, opacity: .55, interactive: false }).addTo(G.eje);
-  L.polyline(ll, { color: '#ffd54f', weight: 4, opacity: 1 }).addTo(G.eje)
+  L.polyline(ll, { color: '#ffd54f', weight: 4, opacity: 1, interactive: false }).addTo(G.eje);
+  // franja invisible de 30 px sobre el eje: la línea de 4 px casi no se acierta con el dedo
+  L.polyline(ll, { color: '#000', weight: 30, opacity: 0, className: 'toque-eje' }).addTo(G.eje)
     .on('click', (e) => fichaProgresiva(ubicarLatLon(e.latlng.lat, e.latlng.lng).prog));
   const ini = Math.ceil(S.eje.inicio / 100) * 100;
   for (let p = ini; p <= S.eje.fin; p += 100) {
     const pt = S.eje.puntoLatLon(p);
     if (p % 1000 === 0) {
       const menor = (p / 1000) % 5 ? 'km-menor' : '';
-      L.marker(pt, { icon: L.divIcon({ className: menor, html: `<div class="etq-km">Km ${p / 1000}</div>`, iconAnchor: [-6, 10] }), interactive: false }).addTo(G.km);
+      // iconSize null: el recuadro toma el ancho del texto (con el tamaño fijo de Leaflet quedaba solo en la «K»)
+      L.marker(pt, { icon: L.divIcon({ className: menor, html: `<div class="etq-km">Km ${p / 1000}</div>`, iconSize: null, iconAnchor: [-6, 10] }), interactive: false }).addTo(G.km);
       L.circleMarker(pt, { radius: 5, color: '#fff', weight: 2, fillColor: '#0f2a3d', fillOpacity: 1, interactive: false, className: menor }).addTo(G.km);
     } else {
       L.circleMarker(pt, { radius: 3, color: '#000', weight: 1, fillColor: '#fff', fillOpacity: 1, interactive: false }).addTo(G.cien);
-      L.marker(pt, { icon: L.divIcon({ className: '', html: `<div class="etq-100">${fmtProg(p)}</div>`, iconAnchor: [-6, 7] }), interactive: false }).addTo(G.cien);
+      L.marker(pt, { icon: L.divIcon({ className: '', html: `<div class="etq-100">${fmtProg(p)}</div>`, iconSize: null, iconAnchor: [-6, 7] }), interactive: false }).addTo(G.cien);
     }
   }
   for (const e of S.elementos) {
@@ -117,12 +127,12 @@ function dibujarProyecto() {
     const tramo = e.fin != null && Math.abs(e.fin - e.ini) > 1;
     // tramos: línea de color a lo largo del eje; el icono va en el punto medio
     if (tramo) L.polyline(S.eje.tramoLatLon(e.ini, e.fin, off), { color, weight: 6, opacity: anulado ? .5 : .9, dashArray: anulado ? '6 8' : null })
-      .bindPopup(() => popupElemento(e)).addTo(G.elem);
+      .bindPopup(() => popupElemento(e), POPUP).addTo(G.elem);
     const p = tramo ? (e.ini + e.fin) / 2 : e.ini;
     e.capa = L.marker(S.eje.puntoLatLon(p, off), {
       icon: iconoElemento(e.tipo, color, anulado ? 'anulado' : e.pendiente ? 'pendiente' : ''),
       title: `${e.codigo} · ${e.desc}${anulado ? ' (ANULADO)' : ''}`, riseOnHover: true, zIndexOffset: anulado ? -500 : 0,
-    }).bindPopup(() => popupElemento(e)).addTo(G.elem);
+    }).bindPopup(() => popupElemento(e), POPUP).addTo(G.elem);
     // si se movió: punto y línea gris a la ubicación que tenía en el expediente
     if (movido(e)) {
       const offE = offLado(e.ladoExp), tramoE = e.finExp != null && Math.abs(e.finExp - e.iniExp) > 1;
@@ -136,10 +146,10 @@ function dibujarProyecto() {
   }
   for (const p of S.puntos) {
     p.capa = L.marker([p.lat, p.lon], { icon: iconoPunto(p.tipo, p.estado, p.codigo), title: p.codigo })
-      .bindPopup(() => popupPunto(p)).addTo(G.bm);
+      .bindPopup(() => popupPunto(p), POPUP).addTo(G.bm);
   }
   dibujarObs();
-  dibujarAvance();
+  if (mapa.hasLayer(G.curvas)) dibujarCurvas();
 }
 
 // ---- puntos de control (red geodésica y BM) ----
@@ -216,8 +226,67 @@ function pantallaPuntos() {
   pintar();
 }
 
-// ---- ficha de progresiva: sección típica, alineamiento, elementos, puntos y observaciones ----
-// Curvatura por el círculo que pasa por tres puntos del eje (±20 m)
+// ---- curvas horizontales (hoja CURVAS, de los arcos del eje del plano clave) ----
+function leerCurvas(datos) {
+  const n = (v) => (v === '' || v == null || isNaN(+v) ? null : +v);
+  return (datos.curvas || []).map((r) => ({
+    n: n(r.N), pc: n(r.PROG_PC), pi: n(r.PROG_PI), pt: n(r.PROG_PT), izq: String(r.SENTIDO || '').toUpperCase().startsWith('I'),
+    R: n(r.R), delta: n(r.DELTA), T: n(r.T), Lc: n(r.LC), E: n(r.E), cuerda: n(r.CUERDA), M: n(r.M), tAntes: n(r.TANGENTE_ANTES),
+    piE: n(r.PI_E), piN: n(r.PI_N), pcE: n(r.PC_E), pcN: n(r.PC_N), ptE: n(r.PT_E), ptN: n(r.PT_N), obs: r.OBS || '',
+  })).filter((c) => c.pc != null && c.pt != null && c.R).sort((a, b) => a.pc - b.pc);
+}
+const curvaDe = (prog) => S.curvas.find((c) => prog >= c.pc - 0.5 && prog <= c.pt + 0.5) || null;
+const fmtGrados = (g) => { const t = Math.round(g * 3600); return `${Math.floor(t / 3600)}°${String(Math.floor((t % 3600) / 60)).padStart(2, '0')}'${String(t % 60).padStart(2, '0')}"`; };
+const m2 = (v) => (v == null ? '—' : v.toFixed(2) + ' m');
+
+function tablaCurva(c) {
+  return `<table class="tabla">
+    <tr><td>PC (inicio de curva)</td><td>Km ${fmtProg(c.pc, 2)}</td></tr>
+    <tr><td>PI (cruce de tangentes)</td><td>Km ${fmtProg(c.pi, 2)}</td></tr>
+    <tr><td>PT (fin de curva)</td><td>Km ${fmtProg(c.pt, 2)}</td></tr>
+    <tr><td>Radio (R)</td><td>${m2(c.R)}</td></tr>
+    <tr><td>Deflexión (Δ)</td><td>${fmtGrados(c.delta)} ${c.izq ? 'izq.' : 'der.'}</td></tr>
+    <tr><td>Tangente (T)</td><td>${m2(c.T)}</td></tr>
+    <tr><td>Longitud de curva (Lc)</td><td>${m2(c.Lc)}</td></tr>
+    <tr><td>Externa (E)</td><td>${m2(c.E)}</td></tr>
+    <tr><td>Cuerda (C)</td><td>${m2(c.cuerda)}</td></tr>
+    <tr><td>Flecha (M)</td><td>${m2(c.M)}</td></tr>
+    <tr><td>Tangente antes de la curva</td><td>${m2(c.tAntes)}</td></tr>
+    ${c.piE != null ? `<tr><td>Coordenadas del PI</td><td>E ${c.piE.toFixed(3)}<br>N ${c.piN.toFixed(3)}</td></tr>` : ''}
+  </table>${c.obs ? `<p class="ayuda">${esc(c.obs)}.</p>` : ''}`;
+}
+
+// En el mapa, de cerca: las tangentes a rayas hasta el PI y las marcas del PC y el PT. Solo las curvas a la vista,
+// para no cargar el teléfono con las 546 de la obra.
+let curvasAuto = true;
+mapa.on('overlayremove', (e) => { if (e.layer === G.curvas) curvasAuto = false; });
+mapa.on('zoomend', () => { if (!curvasAuto) return; if (mapa.getZoom() >= 16) G.curvas.addTo(mapa); else G.curvas.remove(); });
+mapa.on('moveend zoomend overlayadd', () => { if (mapa.hasLayer(G.curvas)) dibujarCurvas(); });
+function dibujarCurvas() {
+  G.curvas.clearLayers();
+  if (!S.eje || !S.curvas.length || mapa.getZoom() < 15) return;
+  const vista = mapa.getBounds().pad(0.3), ll = (E, N) => utmALatLon(E, N, S.eje.zona, S.eje.sur);
+  for (const c of S.curvas) {
+    if (c.piE == null) continue;
+    const pi = ll(c.piE, c.piN), pc = ll(c.pcE, c.pcN), pt = ll(c.ptE, c.ptN);
+    if (![pi, pc, pt].some((p) => vista.contains(p))) continue;
+    L.polyline([pc, pi, pt], { color: '#fff', weight: 1.5, opacity: .9, dashArray: '5 5', interactive: false }).addTo(G.curvas);
+    for (const [p, t] of [[pc, 'PC'], [pt, 'PT']]) {
+      L.circleMarker(p, { radius: 4, color: '#111', weight: 2, fillColor: '#fff', fillOpacity: 1, interactive: false }).addTo(G.curvas);
+      L.marker(p, { icon: L.divIcon({ className: '', html: `<div class="etq-curva">${t}-${c.n}</div>`, iconSize: null, iconAnchor: [-6, 8] }), interactive: false }).addTo(G.curvas);
+    }
+    L.marker(pi, { icon: L.divIcon({ className: '', html: `<div class="mk-pi"></div><div class="etq-pi">PI-${c.n} · R ${Math.round(c.R)}</div>`, iconSize: [14, 14], iconAnchor: [7, 7], popupAnchor: [0, -8] }) })
+      .bindPopup(() => {
+        const d = document.createElement('div');
+        d.innerHTML = `<h3>Curva ${c.n} · a la ${c.izq ? 'izquierda' : 'derecha'}</h3>${tablaCurva(c)}<button class="btn" data-a="ficha">Ficha en el PC</button>`;
+        d.querySelector('[data-a="ficha"]').onclick = () => { mapa.closePopup(); fichaProgresiva(c.pc + Math.min(1, c.Lc / 2)); };
+        return d;
+      }, POPUP).addTo(G.curvas);
+  }
+}
+
+// ---- ficha de progresiva: sección transversal, sección típica, curva, elementos, puntos y observaciones ----
+// Sin la hoja CURVAS: curvatura aproximada por el círculo que pasa por tres puntos del eje (±20 m)
 function curvaEn(prog) {
   const a = S.eje.punto(Math.max(prog - 20, S.eje.inicio)), b = S.eje.punto(prog), c = S.eje.punto(Math.min(prog + 20, S.eje.fin));
   const cruz = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
@@ -232,7 +301,10 @@ function fichaProgresiva(prog) {
   const [E, N] = S.eje.punto(prog), pt = utmALatLon(E, N, S.eje.zona, S.eje.sur);
   G.marca.clearLayers();
   L.circleMarker(pt, { radius: 11, color: '#ffb300', weight: 4, fill: false, interactive: false }).addTo(G.marca);
-  const sec = seccionEn(S.secciones, prog), curva = curvaEn(prog);
+  const sec = seccionEn(S.secciones, prog), cv = curvaDe(prog);
+  // la curva exacta de la hoja CURVAS (o la aproximada si no está cargada): sentido y radio para el sobreancho
+  const curva = S.curvas.length ? (cv ? { R: cv.R, lado: cv.izq ? 'LI' : 'LD' } : { recta: true }) : curvaEn(prog);
+  const antes = S.curvas.filter((c) => c.pt < prog).at(-1), despues = S.curvas.find((c) => c.pc > prog);
   const elems = S.elementos.map((e) => {
     const a = Math.min(e.ini, e.fin ?? e.ini), b = Math.max(e.ini, e.fin ?? e.ini);
     return { e, d: prog < a ? a - prog : prog > b ? b - prog : 0 };
@@ -246,15 +318,10 @@ function fichaProgresiva(prog) {
     <div class="ficha-cab"><span class="ayuda">E ${E.toFixed(1)} · N ${N.toFixed(1)}${mi ? `<br><b>Estás a ${mi.txt}</b>` : ''}</span>
       <span class="pasos"><button data-p="-100">◀ 100</button><button data-p="-20">◀ 20</button><button data-p="20">20 ▶</button><button data-p="100">100 ▶</button></span></div>
 
-    <h3 class="ficha-t">Alineamiento</h3>
-    ${curva.recta ? '<p>Tramo en recta (o curva muy amplia).</p>'
-      : `<div class="aviso-linea">Curva hacia la <b>${curva.lado === 'LI' ? 'izquierda' : 'derecha'}</b> · radio ≈ <b>${Math.round(curva.R)} m</b>.
-         El sobreancho va al lado interno (<b>${curva.lado}</b>).</div>`}
-
     <h3 class="ficha-t">Sección transversal</h3>
     <div id="fk-trans"></div>
 
-    <h3 class="ficha-t">Sección típica y paquete estructural</h3>
+    <h3 class="ficha-t ficha-t-ayuda">Sección típica y paquete estructural<button class="btn-ayuda" id="fk-tipos" aria-label="¿Qué sección típica corresponde?">?</button></h3>
     <div id="fk-lam"></div>
     ${sec ? `<table class="tabla">
         <tr><td>Calzada</td><td>${(2 * sec.carril).toFixed(2)} m (2 × ${sec.carril.toFixed(2)})</td></tr>
@@ -271,13 +338,21 @@ function fichaProgresiva(prog) {
       <p class="ayuda">${esc(sec.nombre)}${sec.fuente ? ` · Fuente: ${esc(sec.fuente)}` : ''}.</p>`
       : '<p class="ayuda">El proyecto aún no tiene cargada la sección típica (hoja SECCION_TIPICA).</p>'}
 
+    <h3 class="ficha-t">Curva horizontal</h3>
+    ${cv ? `<div class="aviso-linea">Curva <b>${cv.n}</b> hacia la <b>${cv.izq ? 'izquierda' : 'derecha'}</b> · R = <b>${m2(cv.R)}</b>. El sobreancho va al lado interno (<b>${cv.izq ? 'LI' : 'LD'}</b>).</div>
+        ${tablaCurva(cv)}`
+      : S.curvas.length ? `<p>Tramo en tangente (recta).</p><table class="tabla">
+          ${antes ? `<tr><td>Curva anterior: ${antes.n} (R ${Math.round(antes.R)} m)</td><td>PT a ${Math.round(prog - antes.pt)} m atrás</td></tr>` : ''}
+          ${despues ? `<tr><td>Siguiente: curva ${despues.n} (R ${Math.round(despues.R)} m, ${despues.izq ? 'izq.' : 'der.'})</td><td>PC a ${Math.round(despues.pc - prog)} m</td></tr>` : ''}
+        </table>`
+      : curva.recta ? '<p>Tramo en recta (o curva muy amplia).</p>'
+        : `<div class="aviso-linea">Curva hacia la <b>${curva.lado === 'LI' ? 'izquierda' : 'derecha'}</b> · radio ≈ <b>${Math.round(curva.R)} m</b> (aproximado: falta cargar la hoja CURVAS).
+           El sobreancho va al lado interno (<b>${curva.lado}</b>).</div>`}
+
     <h3 class="ficha-t">Elementos de obra (±150 m)</h3>
     ${elems.map(({ e, d }) => `<button class="item ${e.estado === 'ANULADO' ? 'anulado' : ''}" data-e="${S.elementos.indexOf(e)}">${miniTipo(e.tipo, e.estado === 'ANULADO' ? '#9e9e9e' : colorTipo(e.tipo))}
       <span><span class="t">${esc(e.codigo)}</span>${e.estado !== 'PENDIENTE' ? ' ' + etqEstadoElem(e.estado) : ''}<br><span class="s">${esc(e.desc)}</span></span>
       <span class="der">${d === 0 ? 'aquí' : `${Math.abs(Math.round(d))} m ${d > 0 ? 'adelante' : 'atrás'}`}<br><span class="s">${e.lado || ''}</span></span></button>`).join('') || '<p class="ayuda">Ninguno en este tramo.</p>'}
-    ${conMetrados() ? `<h3 class="ficha-t">Metrados ejecutados aquí</h3>
-      ${metradosEn(prog).slice(0, 8).map(itemMetrado).join('') || '<p class="ayuda">Ningún metrado registrado que pase por esta progresiva.</p>'}
-      <button class="btn" id="fk-met" style="width:100%;margin-top:6px">＋ Registrar metrado aquí</button>` : ''}
 
     <h3 class="ficha-t">Puntos de control más cercanos</h3>
     ${ptos.map(({ p, d }) => `<button class="item" data-c="${esc(p.codigo)}"><span class="ico-punto">${svgPunto(p.tipo, p.estado, 22)}</span>
@@ -309,8 +384,7 @@ function fichaProgresiva(prog) {
   c.querySelector('#fk-mapa').onclick = () => { cerrarHoja(); setSeguir(false); mapa.setView(pt, Math.max(mapa.getZoom(), 17)); };
   c.querySelector('#fk-obs').onclick = () => abrirObs(null, { prog, off: 0, fuente: 'Ficha de progresiva' });
   c.querySelector('#fk-elem')?.addEventListener('click', () => editarElemento(null, { prog }));
-  c.querySelector('#fk-met')?.addEventListener('click', () => editarMetrado(null, { ini: Math.round(prog) }));
-  c.querySelectorAll('[data-m]').forEach((b) => b.onclick = () => verMetrado(b.dataset.m, () => fichaProgresiva(prog)));
+  c.querySelector('#fk-tipos').onclick = ayudaTipos;
   S.fichaProg = { prog, curva, sec, tipo: null };
   pintarTransversal();
   pintarLaminaFicha();
@@ -377,6 +451,26 @@ function laminaParaTipo(tipo) {
   return S.laminas.find((l) => l.tipo === 'SECCION_TIPICA' && re.test(l.titulo))?.clave || null;
 }
 
+// «?» de la sección típica: los tres tipos y cuándo se asigna cada uno (es la regla de tipoSeccion)
+function ayudaTipos() {
+  const fila = (tipo, titulo, texto) => { const k = laminaParaTipo(tipo); return `<div class="tipo-ayuda"><b>${k ? esc(k) + ' · ' : ''}${titulo}</b><br>${texto}</div>`; };
+  dialogo('¿Qué sección típica corresponde?', `
+    <p>La app la elige sola en cada progresiva, con las áreas de corte (AC) y de relleno (AR) de su sección transversal:</p>
+    ${fila('corte', 'En corte', 'La vía va excavada en el terreno: casi todo es corte (el relleno es menos del 15 % del área).')}
+    ${fila('relleno', 'En relleno', 'La vía va sobre terraplén: casi todo es relleno (más del 85 % del área).')}
+    ${fila('media ladera', 'A media ladera', 'Una parte de la plataforma en corte y otra en relleno (el relleno está entre el 15 % y el 85 %). También se usa cuando la vía va casi a nivel del terreno.')}`);
+}
+
+// Recuadro sobre la pantalla con un botón «Entendido»
+function dialogo(titulo, html) {
+  document.querySelector('#dialogo')?.remove();
+  const d = document.createElement('div');
+  d.id = 'dialogo'; d.className = 'dialogo'; d.setAttribute('role', 'dialog');
+  d.innerHTML = `<div class="dialogo-caja"><h3>${esc(titulo)}</h3>${html}<button class="btn primario" style="width:100%;margin-top:12px">Entendido</button></div>`;
+  d.onclick = (e) => { if (e.target === d || e.target.closest('button')) d.remove(); };
+  document.body.appendChild(d);
+}
+
 // Al llegar las secciones con la ficha abierta: se dibujan y se elige la lámina típica que corresponde
 function refrescarFichaSecciones(error = '') {
   if (!$('#fk-trans') || !S.fichaProg) return;
@@ -400,7 +494,7 @@ function pintarTransversal(error = '') {
   }
   const pri = cerca[0], otras = cerca.slice(1), s = pri.s;
   const tipo = tipoSeccion(s);
-  // la lámina típica sigue a la sección, salvo que el usuario haya elegido otra pestaña en esta ficha
+  // la lámina típica la elige la sección (corte, relleno o media ladera); no se cambia a mano
   if (S.fichaProg.tipo !== tipo) { S.fichaProg.tipo = tipo; S.lamSel = laminaParaTipo(tipo) || S.lamSel; }
   // en la ficha, la zona de la obra; en el visor, todo el ancho levantado
   const svg = svgTransversal(pri, otras), mini = svgTransversal(pri, otras, { recorte: true });
@@ -427,7 +521,7 @@ function pintarTransversal(error = '') {
       ${h != null ? `<tr><td>En el eje, hasta la subrasante</td><td>${h >= 0 ? 'corte' : 'relleno'} ${Math.abs(h).toFixed(2)} m</td></tr>` : ''}
       ${otras.map(filaOtra).join('')}
     </table>
-    <p class="ayuda">${esc(pri.juego.descripcion)}${pri.juego.documento ? ` · ${esc(pri.juego.documento)}` : ''}. Secciones cada 20 m: usa ◀ 20 y 20 ▶ para recorrerlas.</p>`;
+    <p class="ayuda">Fuente: ${esc(pri.juego.documento || pri.juego.descripcion || nombreFuente(pri.fuente))}.</p>`;
   c.querySelector('.trans-ver').onclick = () => {
     try { abrirVisor({ titulo: `Sección Km ${fmtProg(s.p)} · ${nombreFuente(pri.fuente)}`, svg, enfoques: {}, inicial: '', textoTodo: 'Sección completa' }); }
     catch (e) { mostrarAviso('No se pudo abrir la sección: ' + e.message); }
@@ -462,738 +556,6 @@ function pantallaVolumenes() {
     ${faltan ? `<p class="aviso-linea">Faltan descargar ${faltan} paquete(s) de secciones: los totales están incompletos.</p>` : ''}
     <p class="ayuda">Volúmenes por áreas medias entre secciones consecutivas, con las áreas de corte (AC) y relleno (AR) de cada fuente.
       Sirven para comparar fuentes y tramos; no reemplazan el metrado de pago, que se sustenta con protocolos y levantamientos aprobados.</p>`);
-}
-
-// ================= metrados ejecutados (fase 3) =================
-// Un Técnico registra lo ejecutado por partida y tramo; Acceso total o el administrador lo verifica u
-// observa, y solo lo verificado suma al avance. Los registros tienen su propia versión en el servidor;
-// lo hecho sin señal queda en cola (met_pend) y se ve como si ya estuviera guardado.
-const conMetrados = () => puede('tecnico') && S.partidas.length > 0;
-const verificador = () => puede('total');
-const partidaDe = (item) => S.partidas.find((p) => p.item === item);
-const norm = (t) => String(t).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
-// cada palabra buscada tiene que estar (sin importar tildes ni el orden): "excavacion suelto" encuentra la 01.02.02
-const coincide = (q, texto) => { const t = norm(texto); return norm(q).split(/\s+/).filter(Boolean).every((p) => t.includes(p)); };
-const cortar = (t, n) => (t.length > n ? t.slice(0, n - 1) + '…' : t);
-const fmtCant = (v, und = '') => `${(+v || 0).toLocaleString('es-PE', { maximumFractionDigits: und === 'ha' || und === 'km' ? 4 : 2 })} ${und}`.trim();
-const fmtPct = (v) => (v > 0 && v < 0.1 ? '<0.1' : v.toFixed(1)) + ' %';
-const fechaDia = (f) => (f ? String(f).split('-').reverse().join('/') : '—');
-const hoyLocal = () => new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
-const CLASE_MET = { VERIFICADO: 'ok', VALORIZADO: 'ok', OBSERVADO: 'mal', ANULADO: 'gris', REGISTRADO: 'info' };
-const etqMet = (m) => `<span class="etq ${CLASE_MET[m.estado] || ''}">${m.estado === 'REGISTRADO' ? 'POR VERIFICAR' : esc(m.estado)}</span>${m.pendiente ? ' <span class="etq pend">por enviar</span>' : ''}`;
-const ACCION_MET = { REGISTRADO: 'Registrado', EDITADO: 'Corregido', CORREGIDO: 'Corregido tras la observación', VERIFICADO: 'Verificado', OBSERVADO: 'Observado',
-  REABIERTO: 'Reabierto', ANULADO: 'Anulado', RESTAURADO: 'Restaurado', EDICION_HOJA: 'Editado en la hoja', VALORIZADO: 'Valorizado', DESVALORIZADO: 'Valorización anulada' };
-const ladoMet = (l) => (l === 'AMBOS' ? 'ambos lados' : l);
-const ubicMet = (m) => (m.ini != null ? `Km ${fmtUbic(m.ini, m.fin)}${m.lado ? ' · ' + ladoMet(m.lado) : ''}` : 'Sin tramo (partida global)');
-const puedeEditarMet = (m) => !['ANULADO', 'VALORIZADO'].includes(m.estado) && (verificador() || (m.mio && m.estado !== 'VERIFICADO'));
-const puedeAnularMet = (m) => !['ANULADO', 'VALORIZADO'].includes(m.estado) && (verificador() || (m.mio && m.estado !== 'VERIFICADO'));
-
-function notaMenuMetrados() {
-  const n = verificador() ? S.metrados.filter(porVerificar).length : S.metrados.filter((m) => m.mio && m.estado === 'OBSERVADO').length;
-  if (!n) return `${S.partidas.filter((p) => !p.titulo).length} partidas`;
-  return verificador() ? `<b class="rojo">${n} por verificar</b>` : `<b class="rojo">${n} observado${n > 1 ? 's' : ''}</b>`;
-}
-
-async function cargarMetrados(forzar = false, version = null) {
-  const p = proyActual();
-  if (!p?.url || !conMetrados() || !navigator.onLine) return;
-  if (!forzar && version != null && S.metVer && version === S.metVer) return;
-  const r = await A().llamar('metrados');
-  if (S.actual !== p.id) return;
-  S.metServ = r.metrados || []; S.metVer = r.version || ''; S.valServ = r.valorizaciones || [];
-  await kv.set('met:' + p.id, { version: S.metVer, lista: S.metServ, valorizaciones: S.valServ });
-  aplicarMetrados();
-}
-
-// Aplica a la lista los cambios hechos en el teléfono (registros, correcciones, fotos y cambios de estado)
-function conOps(lista, ops) {
-  const out = lista.map((m) => ({ ...m }));
-  for (const op of ops) {
-    const id = op.op === 'estado' ? op.id : op.m.id;
-    let m = out.find((x) => x.id === id);
-    if (op.op === 'guardar') {
-      if (!m) { m = { id, estado: 'REGISTRADO', registradoPor: S.sesion?.nombre || S.ajustes.nombre, registrado: new Date(op.t).toISOString(), mio: true, fotos: [] }; out.push(m); }
-      if (!op.soloFotos) {
-        Object.assign(m, op.m, { und: partidaDe(op.m.partida)?.und || m.und });
-        if (m.estado === 'OBSERVADO') m.estado = 'REGISTRADO';
-      }
-      if (op.fotos?.length) m.fotosLocal = [...(m.fotosLocal || []), ...op.fotos];
-    } else if (m) {
-      Object.assign(m, { estado: op.estado, nota: op.nota });
-      if (op.estado === 'VERIFICADO' || op.estado === 'OBSERVADO') Object.assign(m, { revisadoPor: S.sesion?.nombre || S.ajustes.nombre, revisado: new Date(op.t).toISOString() });
-    }
-    if (m) m.pendiente = true;
-  }
-  return out;
-}
-
-function aplicarMetrados() {
-  S.metrados = leerMetrados(conOps(S.metServ, S.metPend));
-  dibujarAvance();
-  // la pantalla de metrados abierta se pone al día (sin perder dónde estabas)
-  if (S.refrescarMet && !$('#hoja').classList.contains('oculto')) {
-    const y = $('#hoja-cuerpo').scrollTop, f = S.refrescarMet;
-    f(); $('#hoja-cuerpo').scrollTop = y;
-  }
-  pintarEstado();
-}
-
-async function guardarOpMet(op) {
-  const p = proyActual();
-  op.t = Date.now();
-  if (!p.url) {
-    // proyecto de archivo: queda solo en este teléfono
-    S.metServ = conOps(S.metServ, [op]).map(({ pendiente: _, ...m }) => m);
-    await kv.set('met:' + p.id, { version: '', lista: S.metServ });
-    aplicarMetrados();
-    return mostrarAviso('Guardado en este teléfono', 'info');
-  }
-  S.metPend.push(op);
-  await kv.set('met_pend:' + p.id, S.metPend);
-  aplicarMetrados();
-  mostrarAviso(navigator.onLine ? 'Guardado. Enviando…' : 'Guardado en el teléfono. Se enviará cuando haya señal.', 'info');
-  await sincronizar();
-}
-
-// Tramos con metrados sobre el eje: línea llena = verificado, a rayas = por verificar; LI y LD a cada lado del eje
-const COLOR_GRUPO = { '01.01': '#546e7a', '01.02': '#8d6e63', '01.03': '#263238', '01.04': '#00897b', '01.05': '#5d4037', '01.06': '#c62828', '01.08': '#7cb342', '02.01': '#c62828' };
-function dibujarAvance() {
-  G.avance.clearLayers();
-  if (!S.eje || !conMetrados()) return;
-  for (const m of S.metrados) {
-    if (m.estado === 'ANULADO' || m.ini == null) continue;
-    const color = COLOR_GRUPO[grupoDe(m.partida)] || '#6a1b9a', ok = cuenta(m);
-    for (const off of { LI: [-6], LD: [6], AMBOS: [-6, 6] }[m.lado] || [0]) {
-      const capa = m.fin != null && m.fin - m.ini > 1
-        ? L.polyline(S.eje.tramoLatLon(m.ini, m.fin, off), { color, weight: 7, opacity: ok ? .9 : .7, dashArray: ok ? null : '8 6' })
-        : L.circleMarker(S.eje.puntoLatLon(m.ini, off), { radius: 7, color: '#fff', weight: 2, fillColor: color, fillOpacity: ok ? .95 : .6 });
-      // al tocar: todos los metrados de ese punto (las líneas se pueden tapar unas a otras)
-      capa.bindTooltip(`${esc(m.partida)} · ${esc(fmtCant(m.cantidad, m.und))}${ok ? '' : ' · por verificar'}`)
-        .on('click', (e) => metradosAqui(ubicarLatLon(e.latlng.lat, e.latlng.lng).prog)).addTo(G.avance);
-    }
-  }
-}
-
-function metradosAqui(prog) {
-  const lst = metradosEn(prog);
-  if (lst.length === 1) return verMetrado(lst[0].id);
-  const c = hoja(`Metrados en Km ${fmtProg(prog)}`, `${lst.map(itemMetrado).join('') || '<p class="ayuda">Ningún metrado en este punto.</p>'}
-    <button class="btn" id="ma-ficha" style="width:100%;margin-top:8px">Ficha de la progresiva</button>`);
-  c.querySelectorAll('[data-m]').forEach((b) => b.onclick = () => verMetrado(b.dataset.m, () => metradosAqui(prog)));
-  c.querySelector('#ma-ficha').onclick = () => fichaProgresiva(prog);
-  S.refrescarMet = () => metradosAqui(prog);
-}
-
-const metradosEn = (prog) => S.metrados.filter((m) => m.estado !== 'ANULADO' && m.ini != null && prog >= m.ini - 10 && prog <= (m.fin ?? m.ini) + 10);
-
-function itemMetrado(m) {
-  const p = partidaDe(m.partida);
-  return `<button class="item ${m.estado === 'ANULADO' ? 'anulado' : ''}" data-m="${esc(m.id)}"><span class="crece"><span class="t">${esc(m.partida)} · ${esc(cortar(p?.desc || '', 48))}</span><br>
-    <span class="s">${esc(ubicMet(m))} · ${esc(fechaDia(m.fecha))}${m.registradoPor ? ' · ' + esc(m.registradoPor) : ''}${m.fotos?.length || m.fotosLocal?.length ? ' · 📷' : ''}</span></span>
-    <span class="der"><b>${esc(fmtCant(m.cantidad, m.und))}</b><br>${etqMet(m)}</span></button>`;
-}
-
-function filaPartida(p, a = { ver: 0, pend: 0, obs: 0, n: 0 }) {
-  const pc = p.contrato ? 100 * a.ver / p.contrato : 0, pp = p.contrato ? 100 * (a.pend + a.obs) / p.contrato : 0;
-  const pasa = p.contrato != null && a.ver > p.contrato + 1e-9;
-  return `<button class="item partida" data-p="${esc(p.item)}"><span class="crece"><span class="t">${esc(p.item)} · ${esc(cortar(p.desc, 70))}</span><br>
-    <span class="s">Contrato ${esc(fmtCant(p.contrato, p.und))} · <b class="${pasa ? 'rojo' : ''}">ejecutado ${esc(fmtCant(a.ver))} (${fmtPct(pc)})</b>${a.pend + a.obs ? ` · ${esc(fmtCant(a.pend + a.obs))} por verificar` : ''}</span>
-    <span class="barra-av"><i style="width:${Math.min(pc, 100)}%"></i><i class="pend" style="width:${Math.max(0, Math.min(pp, 100 - Math.min(pc, 100)))}%"></i></span></span></button>`;
-}
-
-// Secciones del tramo de la fuente que más lo cubre (control, línea base, replanteo, expediente)
-const PREFERENCIA_FUENTE = ['CONTROL', 'LINEA_BASE', 'REPLANTEO', 'EXPEDIENTE', 'OTRO'];
-function seccionesTramo(ini, fin) {
-  let mejor = null;
-  for (const fuente of PREFERENCIA_FUENTE) {
-    const secs = [];
-    for (const j of S.secJuegos) {
-      const g = S.secCache[j.clave];
-      if (j.fuente === fuente && g && j.fin >= ini - 200 && j.ini <= fin + 200) secs.push(...g.secciones.filter((s) => s.p >= ini - 200 && s.p <= fin + 200));
-    }
-    if (secs.length < 2) continue;
-    secs.sort((a, b) => a.p - b.p);
-    let cubre = 0;
-    for (let i = 0; i + 1 < secs.length; i++) { const d = secs[i + 1].p - secs[i].p; if (d > 0 && d <= 200) cubre += Math.max(0, Math.min(secs[i + 1].p, fin) - Math.max(secs[i].p, ini)); }
-    if (!mejor || cubre > mejor.cubre + 1) mejor = { fuente, nombre: nombreFuente(fuente), secs, cubre };
-  }
-  return mejor;
-}
-
-function pantallaMetrados(vista = 'partidas') {
-  if (!conMetrados()) return;
-  const av = avance(S.metrados);
-  const nVer = S.metrados.filter(porVerificar).length, nObs = S.metrados.filter((m) => m.estado === 'OBSERVADO').length;
-  const vistas = [['partidas', 'Por partida'], ['registros', 'Registros'], ...(verificador() ? [['verificar', `Por verificar (${nVer})`]] : []), ['observados', `Observados (${nObs})`]];
-  const c = hoja('Metrados ejecutados', `
-    <div class="fila"><button class="btn primario crece" id="m-nuevo">＋ Registrar metrado</button><button class="btn" id="m-exp">Exportar</button></div>
-    <div class="chips" id="m-vista" style="margin-top:10px">${vistas.map(([k, t]) => `<button data-v="${k}" class="${k === vista ? 'sel' : ''}">${t}</button>`).join('')}</div>
-    <input id="m-txt" type="search" placeholder="Buscar ítem, descripción o persona" style="margin-top:8px">
-    ${vista === 'partidas' ? '<label class="ayuda marca"><input type="checkbox" id="m-con"> Solo partidas con metrados</label>' : ''}
-    <div id="m-lista" style="margin-top:8px"></div>
-    <p class="ayuda">Solo lo <b>verificado</b> suma al avance. ${verificador() ? 'Tú verificas u observas lo que registra el equipo.' : 'Acceso total o el administrador verifican lo que registras.'}</p>`);
-  const pintar = () => {
-    const q = c.querySelector('#m-txt').value.trim();
-    const busca = (t) => !q || coincide(q, t);
-    let html = '';
-    if (vista === 'partidas') {
-      const solo = c.querySelector('#m-con').checked;
-      let grupo = '';
-      for (const p of S.partidas) {
-        if (p.titulo || (solo && !av[p.item]) || !busca(p.item + ' ' + p.desc)) continue;
-        const g = grupoDe(p.item);
-        if (g !== grupo) { grupo = g; html += `<h3 class="grupo-met">${esc(g)} · ${esc(partidaDe(g)?.desc || '')}</h3>`; }
-        html += filaPartida(p, av[p.item]);
-      }
-      html ||= '<p class="ayuda">Ninguna partida con ese filtro.</p>';
-    } else {
-      const filtro = { registros: () => true, verificar: porVerificar, observados: (m) => m.estado === 'OBSERVADO' }[vista];
-      const lst = S.metrados.filter((m) => filtro(m) && busca(`${m.partida} ${partidaDe(m.partida)?.desc || ''} ${m.registradoPor || ''}`));
-      html = lst.slice(0, 300).map(itemMetrado).join('') || '<p class="ayuda">No hay registros con ese filtro.</p>';
-    }
-    const l = c.querySelector('#m-lista');
-    l.innerHTML = html;
-    l.querySelectorAll('[data-p]').forEach((b) => b.onclick = () => pantallaPartida(b.dataset.p, () => pantallaMetrados(vista)));
-    l.querySelectorAll('[data-m]').forEach((b) => b.onclick = () => verMetrado(b.dataset.m, () => pantallaMetrados(vista)));
-  };
-  c.querySelector('#m-txt').oninput = pintar;
-  c.querySelector('#m-con')?.addEventListener('change', pintar);
-  c.querySelectorAll('#m-vista [data-v]').forEach((b) => b.onclick = () => pantallaMetrados(b.dataset.v));
-  c.querySelector('#m-nuevo').onclick = () => {
-    const m = mapa.getCenter(), u = S.enVia && S.u ? S.u : ubicarLatLon(m.lat, m.lng);
-    editarMetrado(null, { ini: u.dist < 500 ? Math.round(u.prog) : null, volver: () => pantallaMetrados(vista) });
-  };
-  c.querySelector('#m-exp').onclick = exportarMetrados;
-  pintar();
-  S.refrescarMet = () => pantallaMetrados(vista);
-}
-
-// Franja de la vía (0+000 al final) con lo metrado de la partida
-function tiraAvance(lst) {
-  const a = S.eje.inicio, b = S.eje.fin, x = (p) => (100 * (p - a)) / (b - a);
-  const barras = lst.filter((m) => m.estado !== 'ANULADO' && m.ini != null).map((m) => {
-    const x0 = x(m.ini), w = Math.max(x(m.fin ?? m.ini) - x0, 0.25), medio = m.lado === 'LI' || m.lado === 'LD';
-    return `<rect x="${x0.toFixed(2)}" y="${m.lado === 'LD' ? 10 : 0}" width="${w.toFixed(2)}" height="${medio ? 10 : 20}" fill="${cuenta(m) ? '#2e7d32' : m.estado === 'OBSERVADO' ? '#c62828' : '#f9a825'}"/>`;
-  }).join('');
-  const marcas = [];
-  for (let k = Math.ceil(a / 5000) * 5000; k <= b; k += 5000) marcas.push(`<line x1="${x(k).toFixed(2)}" x2="${x(k).toFixed(2)}" y1="0" y2="20" stroke="#90a4ae" stroke-width=".15"/>`);
-  return `<div class="tira-av"><svg viewBox="0 0 100 20" preserveAspectRatio="none"><rect width="100" height="20" fill="#eceff1"/>${marcas.join('')}${barras}</svg>
-    <div class="tira-pie"><span>${fmtProg(a)}</span><span><i class="v"></i>verificado <i class="p"></i>por verificar</span><span>${fmtProg(b)}</span></div></div>`;
-}
-
-function pantallaPartida(item, volver = null) {
-  const p = partidaDe(item);
-  if (!p) return;
-  const a = avance(S.metrados)[item] || { ver: 0, pend: 0, obs: 0, n: 0 };
-  const lst = S.metrados.filter((m) => m.partida === item);
-  const pc = p.contrato ? 100 * a.ver / p.contrato : 0, pasa = p.contrato != null && a.ver > p.contrato + 1e-9;
-  const c = hoja(`Partida ${item}`, `
-    ${volver ? '<button class="btn volver" id="pp-volver">‹ Volver</button>' : ''}
-    <p><b>${esc(p.desc)}</b></p>
-    <table class="tabla">
-      <tr><td>Metrado del contrato</td><td>${esc(fmtCant(p.contrato, p.und))}</td></tr>
-      <tr><td>Ejecutado (verificado)</td><td><b class="${pasa ? 'rojo' : ''}">${esc(fmtCant(a.ver, p.und))}</b> · ${fmtPct(pc)}</td></tr>
-      <tr><td>Por verificar</td><td>${esc(fmtCant(a.pend, p.und))}</td></tr>
-      ${a.obs ? `<tr><td>Observado</td><td>${esc(fmtCant(a.obs, p.und))}</td></tr>` : ''}
-      <tr><td>Saldo</td><td>${p.contrato != null ? esc(fmtCant(p.contrato - a.ver, p.und)) : '—'}</td></tr>
-      ${verificador() && p.pu != null ? `<tr><td>Precio unitario</td><td>${fmtSoles(p.pu)}</td></tr>
-        <tr><td>Presupuesto de la partida</td><td>${fmtSoles(r2((p.contrato || 0) * p.pu))}</td></tr>
-        <tr><td>Valorizado (acumulado)</td><td>${fmtSoles(cerradas(S.valServ).reduce((s, v) => s + (v.partidas?.[item]?.[1] || 0), 0))}</td></tr>` : ''}
-    </table>
-    ${pasa ? '<p class="aviso-linea">Lo verificado supera el metrado del contrato: el exceso necesita el trámite de mayores metrados antes de valorizarse.</p>' : ''}
-    ${S.eje && lst.some((m) => m.ini != null) ? tiraAvance(lst) : ''}
-    ${p.criterio ? `<p class="ayuda"><b>Cómo se mide:</b> ${esc(p.criterio)}</p>` : ''}
-    ${p.obs ? `<p class="aviso-linea">${esc(p.obs)}</p>` : ''}
-    <button class="btn primario" id="pp-nuevo" style="width:100%;margin:8px 0">＋ Registrar metrado de esta partida</button>
-    <h3 class="ficha-t">Registros (${lst.length})</h3>
-    ${lst.map(itemMetrado).join('') || '<p class="ayuda">Todavía no hay metrados de esta partida.</p>'}`);
-  const aqui = () => pantallaPartida(item, volver);
-  c.querySelector('#pp-volver')?.addEventListener('click', volver);
-  c.querySelector('#pp-nuevo').onclick = () => {
-    const m = mapa.getCenter(), u = S.enVia && S.u ? S.u : ubicarLatLon(m.lat, m.lng);
-    editarMetrado(null, { partida: item, ini: u.dist < 500 ? Math.round(u.prog) : null, volver: aqui });
-  };
-  c.querySelectorAll('[data-m]').forEach((b) => b.onclick = () => verMetrado(b.dataset.m, aqui));
-  S.refrescarMet = aqui;
-}
-
-function verMetrado(id, volver = null) {
-  const m = S.metrados.find((x) => x.id === id);
-  if (!m) return mostrarAviso('No se encontró el metrado');
-  const p = partidaDe(m.partida), ver = verificador();
-  const fotos = [...(m.fotosLocal || []), ...(m.fotos || []).map((url) => ({ url }))];
-  const acc = {
-    verificar: ver && ['REGISTRADO', 'OBSERVADO'].includes(m.estado), observar: ver && ['REGISTRADO', 'VERIFICADO'].includes(m.estado),
-    reabrir: ver && m.estado === 'VERIFICADO', restaurar: ver && m.estado === 'ANULADO', editar: puedeEditarMet(m), anular: puedeAnularMet(m),
-  };
-  const conNota = acc.observar || acc.reabrir || acc.restaurar || acc.anular;
-  const c = hoja('Metrado', `
-    ${volver ? '<button class="btn volver" id="vm-volver">‹ Volver</button>' : ''}
-    <p><b>${esc(m.partida)}</b> · ${esc(p?.desc || '')}</p>
-    <p>${etqMet(m)}</p>
-    <table class="tabla">
-      <tr><td>Cantidad</td><td><b>${esc(fmtCant(m.cantidad, m.und || p?.und))}</b></td></tr>
-      <tr><td>Fecha de ejecución</td><td>${esc(fechaDia(m.fecha))}</td></tr>
-      <tr><td>Ubicación</td><td style="white-space:normal">${esc(ubicMet(m))}</td></tr>
-      ${m.calculo ? `<tr><td>Cálculo</td><td style="white-space:normal">${esc(m.calculo)}</td></tr>` : ''}
-      ${m.sustento ? `<tr><td>Sustento</td><td style="white-space:normal">${esc(m.sustento)}</td></tr>` : ''}
-      ${m.asiento ? `<tr><td>Cuaderno de obra</td><td style="white-space:normal">${esc(m.asiento)}</td></tr>` : ''}
-      ${m.elemento ? `<tr><td>Elemento</td><td>${esc(m.elemento)}</td></tr>` : ''}
-      ${m.frente ? `<tr><td>Frente</td><td style="white-space:normal">${esc(m.frente)}</td></tr>` : ''}
-      ${m.valorizacion ? `<tr><td>Valorización</td><td>N° ${esc(m.valorizacion)}</td></tr>` : ''}
-    </table>
-    ${m.obs ? `<p class="ayuda">${esc(m.obs)}</p>` : ''}
-    ${m.nota ? `<p class="aviso-linea"><b>${{ OBSERVADO: 'Observación', ANULADO: 'Motivo de la anulación', REGISTRADO: 'Motivo' }[m.estado] || 'Nota'}${m.revisadoPor && m.estado !== 'ANULADO' ? ' de ' + esc(m.revisadoPor) : ''}:</b> ${esc(m.nota)}</p>` : ''}
-    ${fotos.length ? `<div class="fotos">${fotos.map((f, i) => `<div>${f.mini ? `<img src="${f.mini}" alt="Foto ${i + 1}" data-v="${i}">` : `<a href="#" data-v="${i}">📷 Foto ${i + 1}</a>`}</div>`).join('')}</div>` : ''}
-    <p class="ayuda">Registrado por ${esc(m.registradoPor || '—')}${m.registrado ? ' el ' + fechaCorta(m.registrado) : ''}${m.revisadoPor ? ` · revisado por ${esc(m.revisadoPor)}${m.revisado ? ' el ' + fechaCorta(m.revisado) : ''}` : ''}</p>
-    ${conNota ? `<label class="campo" for="vm-nota">${ver ? 'Nota de revisión o motivo' : 'Motivo (para anular)'}</label>
-      <textarea id="vm-nota" placeholder="${ver ? 'Qué se observa, o por qué se reabre o anula' : 'Por qué se anula'}"></textarea>` : ''}
-    ${acc.verificar || acc.observar ? `<div class="botones">${acc.observar ? '<button class="btn peligro" data-e="OBSERVADO">⚠ Observar</button>' : ''}${acc.verificar ? '<button class="btn primario" data-e="VERIFICADO">✔ Verificar</button>' : ''}</div>` : ''}
-    <div class="fila" style="margin-top:8px;flex-wrap:wrap">
-      ${acc.editar ? '<button class="btn crece" id="vm-editar">✎ Corregir</button>' : ''}
-      ${acc.reabrir ? '<button class="btn crece" data-e="REGISTRADO">↺ Reabrir</button>' : ''}
-      ${acc.restaurar ? '<button class="btn crece" data-e="REGISTRADO">↺ Restaurar</button>' : ''}
-      ${m.ini != null ? '<button class="btn crece" id="vm-mapa">Ver en el mapa</button>' : ''}
-      ${proyActual()?.url ? '<button class="btn crece" id="vm-hist">🕘 Historial</button>' : ''}
-    </div>
-    ${acc.anular ? '<button class="btn peligro" data-e="ANULADO" style="width:100%;margin-top:8px">Anular registro</button>' : ''}`);
-  const aqui = () => verMetrado(id, volver);
-  c.querySelector('#vm-volver')?.addEventListener('click', volver);
-  c.querySelectorAll('.fotos [data-v]').forEach((im) => im.onclick = (ev) => { ev.preventDefault(); verFoto(fotos[+im.dataset.v]); });
-  c.querySelector('#vm-editar')?.addEventListener('click', () => editarMetrado(m, { volver: aqui }));
-  c.querySelector('#vm-hist')?.addEventListener('click', () => verHistorialMet(m, aqui));
-  c.querySelector('#vm-mapa')?.addEventListener('click', () => {
-    cerrarHoja(); setSeguir(false); G.avance.addTo(mapa);
-    mapa.fitBounds(L.latLngBounds(m.fin != null && m.fin - m.ini > 1 ? S.eje.tramoLatLon(m.ini, m.fin, 0) : [S.eje.puntoLatLon(m.ini)]), { maxZoom: 17, padding: [40, 40] });
-  });
-  c.querySelectorAll('[data-e]').forEach((b) => b.onclick = async () => {
-    const estado = b.dataset.e, nota = c.querySelector('#vm-nota')?.value.trim() || '';
-    const exige = estado === 'OBSERVADO' || estado === 'ANULADO' || (estado === 'REGISTRADO' && m.estado !== 'OBSERVADO');
-    if (exige && !nota) { c.querySelector('#vm-nota')?.focus(); return mostrarAviso(estado === 'OBSERVADO' ? 'Escribe qué se observa' : 'Escribe el motivo'); }
-    if (estado === 'ANULADO' && !confirm('¿Anular este metrado? Deja de contar en el avance; queda en el historial.')) return;
-    await guardarOpMet({ op: 'estado', id: m.id, estado, nota });
-    aqui();
-  });
-  S.refrescarMet = aqui;
-}
-
-async function verHistorialMet(m, volver) {
-  const c = hoja('Historial del metrado', '<p class="ayuda">Cargando…</p>');
-  const pie = '<button class="btn volver" id="hm-volver">‹ Volver</button>';
-  if (!navigator.onLine) { c.innerHTML = pie + '<p class="ayuda">Necesitas internet para ver el historial guardado en el servidor.</p>'; }
-  else {
-    try {
-      const { cambios } = await A().llamar('metrado_historial', { id: m.id });
-      c.innerHTML = pie + (cambios.map((h) => `<div class="hist"><b>${esc(ACCION_MET[h.accion] || h.accion)}</b> · ${fechaCorta(h.fecha)} · ${esc(h.nombre)}
-        ${h.antes ? `<div class="s">Antes: ${esc(h.antes)}</div>` : ''}<div class="s">${h.antes ? 'Después: ' : ''}${esc(h.despues)}</div>
-        ${h.nota ? `<div>${h.accion === 'OBSERVADO' ? 'Observación' : 'Motivo'}: ${esc(h.nota)}</div>` : ''}</div>`).join('') || '<p class="ayuda">Sin cambios registrados.</p>');
-    } catch (er) {
-      if (await manejarAcceso(er)) return;
-      c.innerHTML = pie + '<p class="ayuda">No se pudo cargar el historial: ' + esc(er.message) + '</p>';
-    }
-  }
-  c.querySelector('#hm-volver').onclick = volver;
-}
-
-// Registrar o corregir un metrado. f trae el formulario a medio llenar al volver de elegir un punto en el mapa.
-function editarMetrado(m = null, pre = {}, f = null) {
-  if (!conMetrados()) return mostrarAviso('Tu rol no permite registrar metrados. Pídelo al administrador.');
-  const hoy = hoyLocal();
-  f = f || {
-    id: m?.id || 'M-' + uid(), partida: m?.partida || pre.partida || '', fecha: m?.fecha || hoy,
-    ini: m?.ini ?? pre.ini ?? null, fin: m?.fin ?? null, lado: m?.lado ?? '', cantidad: m ? String(m.cantidad) : '', pct: 100,
-    calculo: m?.calculo || '', elemento: m?.elemento || '', frente: m?.frente || '', sustento: m?.sustento || '', asiento: m?.asiento || '',
-    obs: m?.obs || '', fotos: [], motivo: '', buscar: '', eligiendo: !(m?.partida || pre.partida),
-  };
-  const conMotivo = m?.estado === 'VERIFICADO';
-  const cerca = S.elementos.filter((e) => f.ini != null && e.ini <= (f.fin ?? f.ini) + 50 && (e.fin ?? e.ini) >= f.ini - 50);
-  if (f.elemento && !cerca.some((e) => e.codigo === f.elemento)) { const e = S.elementos.find((x) => x.codigo === f.elemento); if (e) cerca.unshift(e); }
-  const c = hoja(m ? 'Corregir metrado' : 'Registrar metrado', `
-    <label class="campo">Partida</label><div id="em-part"></div>
-    <label class="campo" for="em-fecha">Fecha de ejecución</label><input id="em-fecha" type="date" value="${esc(f.fecha)}" max="${hoy}">
-    <label class="campo">Tramo</label>
-    <div class="fila"><div class="crece"><span class="ayuda">Progresiva de inicio</span><input id="em-ini" type="text" inputmode="decimal" placeholder="—" value="${f.ini != null ? fmtProg(f.ini, 1) : ''}"></div>
-      <div class="crece"><span class="ayuda">Progresiva de fin</span><input id="em-fin" type="text" inputmode="decimal" placeholder="—" value="${f.fin != null ? fmtProg(f.fin, 1) : ''}"></div></div>
-    <div class="fila" style="margin-top:6px"><span class="ayuda" style="width:46px">Inicio</span><button class="btn crece" data-u="gps-ini">📍 Mi GPS</button><button class="btn crece" data-u="mapa-ini">✛ Mapa</button></div>
-    <div class="fila" style="margin-top:6px"><span class="ayuda" style="width:46px">Fin</span><button class="btn crece" data-u="gps-fin">📍 Mi GPS</button><button class="btn crece" data-u="mapa-fin">✛ Mapa</button></div>
-    <p class="ayuda">Las partidas globales (campamento, movilización, monitoreos…) pueden ir sin tramo.</p>
-    <label class="campo">Lado</label>
-    <div class="chips" id="em-lado">${LADOS_MET.map(([k, t]) => `<button data-l="${k}" class="${f.lado === k ? 'sel' : ''}">${t}</button>`).join('')}</div>
-    <label class="campo" for="em-cant">Cantidad ejecutada <span id="em-und"></span></label>
-    <div class="fila"><input id="em-cant" class="crece" type="text" inputmode="decimal" value="${esc(f.cantidad)}"><button class="btn" id="em-calc">Calcular</button></div>
-    <div id="em-pct-caja" class="oculto"><label class="campo" for="em-pct">% de este material en el corte (clasificación en campo)</label><input id="em-pct" type="text" inputmode="decimal" value="${esc(f.pct)}"></div>
-    <div id="em-calc-res"></div>
-    <label class="campo" for="em-calctxt">Cómo se obtuvo</label><input id="em-calctxt" type="text" value="${esc(f.calculo)}" placeholder="Ej.: medición conjunta, L = 250 m">
-    <label class="campo" for="em-sus">Protocolo o documento de sustento</label><input id="em-sus" type="text" value="${esc(f.sustento)}" placeholder="Protocolo N°, planilla, acta…">
-    <label class="campo" for="em-asi">Asiento del cuaderno de obra</label><input id="em-asi" type="text" value="${esc(f.asiento)}" placeholder="Asiento N°">
-    <label class="campo" for="em-elem">Elemento relacionado</label>
-    <select id="em-elem"><option value="">— Ninguno —</option>${cerca.map((e) => `<option value="${esc(e.codigo)}" ${e.codigo === f.elemento ? 'selected' : ''}>${esc(e.codigo)} · ${esc(e.desc)} (${fmtProg(e.ini)})</option>`).join('')}</select>
-    <label class="campo" for="em-fre">Frente de trabajo</label><input id="em-fre" type="text" value="${esc(f.frente)}">
-    <label class="campo">Fotos de sustento</label>
-    <div class="fila"><button class="btn primario crece" id="em-cam">📷 Cámara con sello</button>
-      <label class="btn crece" style="display:flex;align-items:center;justify-content:center">🖼 Galería<input id="em-gal" type="file" accept="image/*" multiple hidden></label></div>
-    <div class="fotos" id="em-fotos"></div>
-    <label class="campo" for="em-obs">Nota</label><textarea id="em-obs">${esc(f.obs)}</textarea>
-    ${conMotivo ? `<label class="campo" for="em-mot">Motivo del cambio <span style="color:var(--mal)">*</span></label><textarea id="em-mot" placeholder="Ya estaba verificado: explica la corrección">${esc(f.motivo)}</textarea>` : ''}
-    <p class="ayuda">${m ? 'La corrección queda en el historial del metrado.' : 'Queda «por verificar» hasta que Acceso total o el administrador lo verifique.'} El metrado que vale es el medido en campo; «Calcular» solo propone un valor con las secciones.</p>
-    <div class="botones"><button class="btn" id="em-cancel">Cancelar</button><button class="btn primario" id="em-ok">Guardar</button></div>`);
-
-  const leer = () => {
-    const ini = c.querySelector('#em-ini').value.trim(), fin = c.querySelector('#em-fin').value.trim();
-    f.ini = ini ? parseProg(ini) ?? f.ini : null;
-    f.fin = fin ? parseProg(fin) ?? f.fin : null;
-    f.fecha = c.querySelector('#em-fecha').value;
-    f.cantidad = c.querySelector('#em-cant').value.trim();
-    f.pct = numONull(c.querySelector('#em-pct').value.replace(',', '.')) ?? 100;
-    f.calculo = c.querySelector('#em-calctxt').value.trim();
-    f.sustento = c.querySelector('#em-sus').value.trim();
-    f.asiento = c.querySelector('#em-asi').value.trim();
-    f.elemento = c.querySelector('#em-elem').value;
-    f.frente = c.querySelector('#em-fre').value.trim();
-    f.obs = c.querySelector('#em-obs').value.trim();
-    f.motivo = c.querySelector('#em-mot')?.value.trim() || '';
-  };
-  const pintarUnd = () => {
-    const p = partidaDe(f.partida);
-    c.querySelector('#em-und').textContent = p ? `(${p.und})` : '';
-    c.querySelector('#em-calc').classList.toggle('oculto', !p?.calculo);
-    c.querySelector('#em-pct-caja').classList.toggle('oculto', p?.calculo !== 'CORTE');
-  };
-  const pintarPartida = () => {
-    const box = c.querySelector('#em-part'), p = partidaDe(f.partida);
-    if (p && !f.eligiendo) {
-      box.innerHTML = `<div class="caja"><b>${esc(p.item)}</b> · ${esc(p.desc)}<br><span class="ayuda">Contrato ${esc(fmtCant(p.contrato, p.und))}${p.criterio ? ' · ' + esc(p.criterio) : ''}</span>
-        <button class="btn" id="em-cambiar" style="width:100%;margin-top:6px">Cambiar partida</button></div>`;
-      box.querySelector('#em-cambiar').onclick = () => { f.eligiendo = true; pintarPartida(); box.querySelector('#em-buscar').focus(); };
-      return;
-    }
-    box.innerHTML = `<input id="em-buscar" type="search" placeholder="Busca: excavación, base, cuneta, 01.03…" value="${esc(f.buscar)}"><div class="opciones" id="em-opc"></div>`;
-    const inp = box.querySelector('#em-buscar');
-    const opciones = () => {
-      f.buscar = inp.value;
-      const q = inp.value.trim();
-      const lst = S.partidas.filter((x) => !x.titulo && (!q || coincide(q, x.item + ' ' + x.desc))).slice(0, 40);
-      box.querySelector('#em-opc').innerHTML = lst.map((x) => `<button data-i="${esc(x.item)}" class="${x.item === f.partida ? 'sel' : ''}"><b>${esc(x.item)}</b> ${esc(cortar(x.desc, 70))} <span class="s">(${esc(x.und)})</span></button>`).join('')
-        || '<p class="ayuda">Ninguna partida coincide.</p>';
-      box.querySelectorAll('[data-i]').forEach((b) => b.onclick = () => { f.partida = b.dataset.i; f.eligiendo = false; pintarPartida(); pintarUnd(); });
-    };
-    inp.oninput = opciones;
-    opciones();
-  };
-  const pintarFotos = () => {
-    c.querySelector('#em-fotos').innerHTML = f.fotos.map((x, i) => `<div><img src="${x.mini}" alt="Foto ${i + 1}" data-v="${i}"><button data-i="${i}" aria-label="Quitar">✕</button></div>`).join('');
-    c.querySelectorAll('#em-fotos [data-i]').forEach((b) => b.onclick = () => { f.fotos.splice(+b.dataset.i, 1); pintarFotos(); });
-    c.querySelectorAll('#em-fotos [data-v]').forEach((im) => im.onclick = () => verFoto(f.fotos[+im.dataset.v]));
-  };
-  pintarPartida(); pintarUnd(); pintarFotos();
-
-  c.querySelectorAll('#em-lado button').forEach((b) => b.onclick = () => {
-    f.lado = b.dataset.l; c.querySelectorAll('#em-lado button').forEach((x) => x.classList.toggle('sel', x === b));
-  });
-  const ponerUbic = (cual, u) => {
-    const p = Math.round(u.prog * 10) / 10;
-    if (cual === 'ini') { f.ini = p; c.querySelector('#em-ini').value = fmtProg(p, 1); } else { f.fin = p; c.querySelector('#em-fin').value = fmtProg(p, 1); }
-  };
-  c.querySelectorAll('[data-u]').forEach((b) => b.onclick = () => {
-    const [como, cual] = b.dataset.u.split('-');
-    leer();
-    if (como === 'mapa') {
-      cerrarHoja();
-      return elegirEnMapa(`Pon la mira + en el ${cual === 'ini' ? 'inicio' : 'fin'} del tramo ejecutado`, (u) => {
-        if (u) { const p = Math.round(u.prog * 10) / 10; if (cual === 'ini') f.ini = p; else f.fin = p; }
-        editarMetrado(m, pre, f);
-      }, cual === 'fin' ? f.fin ?? f.ini : f.ini);
-    }
-    if (S.pos && !S.pos.simulada && Date.now() - S.pos.t < 15000 && S.u) return ponerUbic(cual, S.u);
-    mostrarAviso('Buscando tu posición GPS…', 'info');
-    navigator.geolocation.getCurrentPosition((g) => {
-      $('#aviso').classList.add('oculto');
-      const u = ubicarLatLon(g.coords.latitude, g.coords.longitude);
-      if (u.dist > 200) return mostrarAviso(`Estás a ${Math.round(u.dist)} m del eje: acércate al tramo`);
-      ponerUbic(cual, u);
-    }, () => mostrarAviso('No se pudo obtener la posición GPS'), { enableHighAccuracy: true, timeout: 20000 });
-  });
-
-  c.querySelector('#em-calc').onclick = () => {
-    leer();
-    const p = partidaDe(f.partida), caja = c.querySelector('#em-calc-res');
-    if (!p) return mostrarAviso('Elige primero la partida');
-    const r = calcular(p.calculo, {
-      ini: f.ini, fin: f.fin, lado: f.lado, pct: f.pct, tipica: f.ini != null ? seccionEn(S.secciones, f.ini) : null,
-      secc: f.ini != null && f.fin != null && f.fin > f.ini ? seccionesTramo(f.ini, f.fin) : null,
-    });
-    if (r.error) { caja.innerHTML = `<p class="aviso-linea">${esc(r.error)}</p>`; return; }
-    const d = r.und === 'ha' || r.und === 'km' ? 1e4 : 100, v = Math.round(r.valor * d) / d;
-    c.querySelector('#em-cant').value = String(v);
-    c.querySelector('#em-calctxt').value = r.detalle;
-    caja.innerHTML = `<p class="ayuda">Propuesto: <b>${esc(fmtCant(v, r.und))}</b> · ${esc(r.detalle)}</p>
-      ${r.und !== p.und ? `<p class="aviso-linea">Ojo: la partida se mide en ${esc(p.und)} y el cálculo da ${esc(r.und)}.</p>` : ''}
-      ${r.aviso ? `<p class="aviso-linea">${esc(r.aviso)}</p>` : ''}<p class="ayuda">Compáralo con lo medido en campo antes de guardar.</p>`;
-  };
-
-  c.querySelector('#em-cam').onclick = () => abrirCamara({
-    lineas: lineasSello,
-    contexto: () => (S.pos && Date.now() - S.pos.t < 20000 ? { lat: S.pos.lat, lon: S.pos.lon, eje: S.ejeLL } : null),
-    opciones: { logo: S.ajustes.fotoLogo ? logoFotos() : null, mapa: S.ajustes.fotoMapa, brujula: S.ajustes.fotoBrujula, estilo: S.ajustes.estiloFoto },
-    alFoto: (x) => { f.fotos.push({ id: uid(), nombre: `metrado_${f.partida || 'partida'}.jpg`, ...x }); },
-    alCerrar: pintarFotos,
-  });
-  c.querySelector('#em-gal').onchange = async (e) => {
-    for (const file of e.target.files) {
-      mostrarAviso('Procesando foto…', 'info');
-      const [datos, mini] = await Promise.all([reducir(file), reducir(file, 320, .7)]);
-      f.fotos.push({ id: uid(), nombre: file.name || 'foto.jpg', datos, mini });
-    }
-    e.target.value = '';
-    $('#aviso').classList.add('oculto');
-    pintarFotos();
-  };
-  c.querySelector('#em-cancel').onclick = () => (pre.volver ? pre.volver() : cerrarHoja());
-
-  c.querySelector('#em-ok').onclick = async () => {
-    leer();
-    const p = partidaDe(f.partida);
-    if (!p) return mostrarAviso('Elige la partida');
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(f.fecha)) return mostrarAviso('Escribe la fecha de ejecución');
-    if (f.fecha > hoy) return mostrarAviso('La fecha de ejecución no puede ser posterior a hoy');
-    if (f.fin != null && f.ini == null) return mostrarAviso('Falta la progresiva de inicio');
-    if (f.ini != null && S.eje && (f.ini < S.eje.inicio - 50 || (f.fin ?? f.ini) > S.eje.fin + 50)) return mostrarAviso(`El tramo está fuera de la vía (${fmtProg(S.eje.inicio)} a ${fmtProg(S.eje.fin)})`);
-    if (f.ini != null && f.fin != null && f.fin < f.ini) [f.ini, f.fin] = [f.fin, f.ini];
-    if (f.fin != null && igualProg(f.fin, f.ini)) f.fin = null;
-    const cant = numONull(String(f.cantidad).replace(',', '.'));
-    if (cant == null || cant === 0) { c.querySelector('#em-cant').focus(); return mostrarAviso('Escribe la cantidad ejecutada'); }
-    if (cant < 0 && !verificador()) return mostrarAviso('Un ajuste negativo solo lo registra Acceso total o el administrador');
-    if (conMotivo && !f.motivo) { c.querySelector('#em-mot').focus(); return mostrarAviso('Escribe el motivo del cambio'); }
-    // aviso si con esto la partida pasa el metrado del contrato
-    const a = avance(S.metrados)[p.item] || { ver: 0, pend: 0, obs: 0 };
-    const otros = a.ver + a.pend + a.obs - (m && m.partida === p.item && m.estado !== 'ANULADO' ? m.cantidad : 0);
-    if (p.contrato != null && otros + cant > p.contrato + 1e-6
-      && !confirm(`Con este registro, ${p.item} llega a ${fmtCant(otros + cant, p.und)}: más que el metrado del contrato (${fmtCant(p.contrato, p.und)}).\n\nEl exceso necesita el trámite de mayores metrados. ¿Guardar igual?`)) return;
-    await guardarOpMet({
-      op: 'guardar', motivo: f.motivo, fotos: f.fotos,
-      m: { id: f.id, partida: p.item, fecha: f.fecha, ini: f.ini == null ? null : Math.round(f.ini * 100) / 100, fin: f.fin == null ? null : Math.round(f.fin * 100) / 100,
-        lado: f.lado, cantidad: cant, calculo: f.calculo, elemento: f.elemento, frente: f.frente, sustento: f.sustento, asiento: f.asiento, obs: f.obs },
-    });
-    verMetrado(f.id, pre.volver || null);
-  };
-}
-
-function exportarMetrados() {
-  const hoy = hoyLocal();
-  const c = hoja('Exportar metrados', `
-    <p class="ayuda">Un libro de Excel con dos hojas: <b>Resumen</b> por partida (como la hoja VALORIZACION del control de metrados: acumulado anterior, del periodo, acumulado, % y saldo) y <b>Registros</b> del periodo con su sustento.
-      Solo lo verificado cuenta como metrado del periodo; lo pendiente va en otra columna.</p>
-    <div class="fila"><div class="crece"><label class="campo" for="x-desde">Desde</label><input id="x-desde" type="date" value="${hoy.slice(0, 8)}01"></div>
-      <div class="crece"><label class="campo" for="x-hasta">Hasta</label><input id="x-hasta" type="date" value="${hoy}"></div></div>
-    <button class="btn primario" id="x-xlsx" style="width:100%;margin-top:12px">Descargar Excel (.xlsx)</button>
-    <button class="btn volver" id="x-volver" style="margin-top:12px">‹ Volver</button>`);
-  c.querySelector('#x-xlsx').onclick = async () => {
-    const d = c.querySelector('#x-desde').value || '0000-01-01', h = c.querySelector('#x-hasta').value || '9999-12-31';
-    if (d > h) return mostrarAviso('La fecha «Desde» es posterior a «Hasta»');
-    const obra = proyActual()?.nombre || 'Obra', titulo = [`${obra} · Metrados ejecutados del ${fechaDia(d)} al ${fechaDia(h)} · exportado el ${fechaCorta(new Date())}`];
-    const blob = libroXlsx([
-      { nombre: 'Resumen', filas: [titulo, [], ...filasResumen(S.partidas, S.metrados, d, h)], negrita: 3, anchos: [14, 60, 7, 15, 15, 15, 15, 10, 15, 15, 10] },
-      { nombre: 'Registros', filas: [titulo, [], ...filasDetalle(S.partidas, S.metrados, d, h, fmtProg)], negrita: 3, anchos: [11, 14, 45, 11, 11, 7, 12, 6, 13, 40, 30, 16, 12, 14, 35, 18, 18, 6, 35, 16] },
-    ]);
-    await entregarArchivo(blob, `metrados_${obra.replace(/\W+/g, '_')}_${d}_a_${h}.xlsx`);
-  };
-  c.querySelector('#x-volver').onclick = () => pantallaMetrados();
-}
-
-// En el celular se abre «Compartir» (Drive, WhatsApp, correo…); en la PC se descarga
-async function entregarArchivo(blob, nombre) {
-  const archivo = new File([blob], nombre, { type: blob.type });
-  if (navigator.canShare?.({ files: [archivo] }) && matchMedia('(pointer: coarse)').matches) { await navigator.share({ files: [archivo] }).catch(() => {}); return; }
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(archivo); a.download = archivo.name; a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-}
-
-// ================= valorizaciones (fase 4) =================
-// Solo Acceso total y el administrador (ven precios y montos). La valorización N toma todos los metrados
-// VERIFICADOS hasta el fin del periodo que aún no se valorizaron; al cerrarla, el servidor recalcula todo,
-// congela los montos y esos metrados quedan VALORIZADOS. Solo la última se puede anular (administrador).
-const conValorizaciones = () => verificador() && !!proyActual()?.url && S.partidas.length > 0;
-const fmtSoles = (v) => 'S/ ' + (+v || 0).toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const diaSiguiente = (d) => { const x = new Date(d + 'T12:00:00'); x.setDate(x.getDate() + 1); return x.toISOString().slice(0, 10); };
-const finDeMes = (d) => { const x = new Date(d + 'T12:00:00'); return new Date(x.getFullYear(), x.getMonth() + 1, 0, 12).toISOString().slice(0, 10); };
-
-function notaMenuValorizaciones() {
-  const cer = cerradas(S.valServ), cd = cdContrato(S.partidas), acu = cer.reduce((s, v) => s + v.cd, 0);
-  return cer.length ? `${cer.length} cerrada${cer.length > 1 ? 's' : ''} · ${fmtPct(cd ? 100 * acu / cd : 0)}` : 'ninguna aún';
-}
-
-function pantallaValorizaciones() {
-  if (!conValorizaciones()) return;
-  const c0 = S.contrato, ok = contratoCompleto(c0), cer = cerradas(S.valServ), cdCont = cdContrato(S.partidas);
-  const acuCD = r2(cer.reduce((s, v) => s + v.cd, 0)), acuTotal = r2(cer.reduce((s, v) => s + v.total, 0));
-  const fIgv = ok ? 1 + c0.igv / 100 : 1.18, saldoAD = ok ? r2(c0.adelantoDirecto / fIgv - cer.reduce((s, v) => s + v.amortAD, 0)) : 0;
-  const lista = S.valServ.map((v, i) => ({ v, i })).sort((a, b) => b.v.n - a.v.n || (a.v.estado === 'ANULADA') - (b.v.estado === 'ANULADA'));
-  const sig = (cer.at(-1)?.n || 0) + 1;
-  const c = hoja('Valorizaciones', `
-    ${ok ? `<table class="tabla">
-        <tr><td>Monto del contrato (con IGV)</td><td>${fmtSoles(c0.montoContrato)}</td></tr>
-        <tr><td>Costo directo del contrato</td><td>${fmtSoles(cdCont)}</td></tr>
-        <tr><td>Costo directo valorizado</td><td>${fmtSoles(acuCD)}</td></tr>
-        <tr><td>Avance valorizado</td><td>${fmtPct(cdCont ? 100 * acuCD / cdCont : 0)}</td></tr>
-        <tr><td>Total valorizado (con IGV)</td><td>${fmtSoles(acuTotal)}</td></tr>
-        ${c0.adelantoDirecto ? `<tr><td>Adelanto directo por amortizar (sin IGV)</td><td>${fmtSoles(saldoAD)}</td></tr>` : ''}
-      </table>
-      <span class="barra-av" style="height:10px"><i style="width:${Math.min(100, cdCont ? 100 * acuCD / cdCont : 0)}%"></i></span>
-      <button class="btn primario" id="v-nueva" style="width:100%;margin-top:12px">＋ Preparar valorización N° ${sig}</button>`
-    : `<p class="aviso-linea">Faltan los datos del contrato (monto, gastos generales, utilidad e IGV). ${S.sesion?.rol === 'admin'
-      ? 'Complétalos en ☰ → Datos del proyecto → «7. Datos del contrato».' : 'Pídeselos al administrador.'}</p>`}
-    <h3 class="ficha-t">Valorizaciones</h3>
-    ${lista.map(({ v, i }) => `<button class="item ${v.estado === 'ANULADA' ? 'anulado' : ''}" data-i="${i}"><span class="crece"><span class="t">Valorización N° ${v.n}</span><br>
-      <span class="s">${fechaDia(v.ini)} al ${fechaDia(v.fin)} · ${v.nMetrados} metrados${v.cerradaPor ? ' · ' + esc(v.cerradaPor) : ''}</span></span>
-      <span class="der">${fmtSoles(v.total)}<br><span class="etq ${v.estado === 'CERRADA' ? 'ok' : 'gris'}">${esc(v.estado)}</span></span></button>`).join('')
-      || '<p class="ayuda">Todavía no hay valorizaciones cerradas.</p>'}
-    <p class="ayuda">Los montos se calculan con los precios unitarios del presupuesto (hoja PARTIDAS) y los datos del contrato. Solo los ven Acceso total y el administrador.</p>`);
-  c.querySelector('#v-nueva')?.addEventListener('click', () => prepararValorizacion());
-  c.querySelectorAll('[data-i]').forEach((b) => b.onclick = () => verValorizacion(S.valServ[+b.dataset.i]));
-  S.refrescarMet = pantallaValorizaciones;
-}
-
-function prepararValorizacion(f = null) {
-  const c0 = S.contrato, cer = cerradas(S.valServ), ult = cer.at(-1), n = (ult?.n || 0) + 1;
-  if (S.metPend.length) return mostrarAviso('Primero se tienen que enviar los cambios de metrados pendientes (necesitas señal)');
-  const ini0 = ult ? diaSiguiente(ult.fin) : c0.inicio || hoyLocal().slice(0, 8) + '01';
-  f = f || { ini: ini0, fin: finDeMes(ini0), k: '1', dedReajuste: '', amortAD: '', amortAM: '', retencion: '', otros: '', documento: '', obs: '' };
-  const c = hoja(`Valorización N° ${n}`, `
-    <button class="btn volver" id="vp-volver">‹ Volver</button>
-    <p class="ayuda">Entran todos los metrados <b>verificados</b> hasta el fin del periodo que aún no se valorizaron (también los de meses anteriores verificados tarde). Lo «por verificar» no entra.</p>
-    <div class="fila"><div class="crece"><label class="campo" for="vp-ini">Desde</label><input id="vp-ini" type="date" value="${esc(f.ini)}" ${ult ? `min="${diaSiguiente(ult.fin)}"` : ''}></div>
-      <div class="crece"><label class="campo" for="vp-fin">Hasta</label><input id="vp-fin" type="date" value="${esc(f.fin)}"></div></div>
-    <div id="vp-res"></div>
-    <h3 class="ficha-t">Reajuste y descuentos</h3>
-    <label class="campo" for="vp-k">Coeficiente de reajuste K (fórmula polinómica)</label><input id="vp-k" type="text" inputmode="decimal" value="${esc(f.k)}">
-    <label class="campo" for="vp-ded">Deducción del reajuste que no corresponde por adelantos (S/)</label><input id="vp-ded" type="text" inputmode="decimal" value="${esc(f.dedReajuste)}" placeholder="0.00">
-    <label class="campo" for="vp-ad">Amortización del adelanto directo, sin IGV (S/)</label><input id="vp-ad" type="text" inputmode="decimal" value="${esc(f.amortAD)}"><p class="ayuda" id="vp-ad-ayuda"></p>
-    <label class="campo" for="vp-am">Amortización del adelanto para materiales, sin IGV (S/)</label><input id="vp-am" type="text" inputmode="decimal" value="${esc(f.amortAM)}" placeholder="0.00"><p class="ayuda" id="vp-am-ayuda"></p>
-    <label class="campo" for="vp-ret">Retención de garantía de fiel cumplimiento (S/)</label><input id="vp-ret" type="text" inputmode="decimal" value="${esc(f.retencion)}"><p class="ayuda" id="vp-ret-ayuda"></p>
-    <label class="campo" for="vp-otros">Otros descuentos: penalidades u otros (S/)</label><input id="vp-otros" type="text" inputmode="decimal" value="${esc(f.otros)}" placeholder="0.00">
-    <label class="campo" for="vp-doc">Documento (informe o carta de la valorización)</label><input id="vp-doc" type="text" value="${esc(f.documento)}">
-    <label class="campo" for="vp-obs">Observaciones</label><textarea id="vp-obs">${esc(f.obs)}</textarea>
-    <div id="vp-resumen"></div>
-    <div class="botones"><button class="btn" id="vp-cancel">Cancelar</button><button class="btn primario" id="vp-ok">Cerrar valorización N° ${n}</button></div>`);
-  const num = (sel) => { const t = c.querySelector(sel).value.trim().replace(',', '.'); return t === '' ? null : +t; };
-  let p = null;
-  const calcular = () => {
-    Object.assign(f, { ini: c.querySelector('#vp-ini').value, fin: c.querySelector('#vp-fin').value });
-    ['k', 'dedReajuste', 'amortAD', 'amortAM', 'retencion', 'otros'].forEach((k, i) => { f[k] = c.querySelectorAll('#vp-k, #vp-ded, #vp-ad, #vp-am, #vp-ret, #vp-otros')[i].value; });
-    f.documento = c.querySelector('#vp-doc').value; f.obs = c.querySelector('#vp-obs').value;
-    if (!f.fin) { c.querySelector('#vp-res').innerHTML = '<p class="aviso-linea">Elige el fin del periodo.</p>'; p = null; return; }
-    p = preparar({ partidas: S.partidas, metrados: S.metrados, valorizaciones: S.valServ, contrato: c0, fin: f.fin, k: num('#vp-k') ?? 1, dedReajuste: num('#vp-ded') ?? 0,
-      amortAD: num('#vp-ad'), amortAM: num('#vp-am') ?? 0, retencion: num('#vp-ret'), otros: num('#vp-otros') ?? 0 });
-    const pend = S.metrados.filter((m) => (m.estado === 'REGISTRADO' || m.estado === 'OBSERVADO') && m.fecha && m.fecha <= f.fin).length;
-    const filas = Object.entries(p.det).sort((a, b) => a[0].localeCompare(b[0], 'es', { numeric: true }));
-    c.querySelector('#vp-res').innerHTML = `
-      <p class="caja"><b>${p.sel.length}</b> metrados verificados entran · <b>${filas.length}</b> partidas</p>
-      ${pend ? `<p class="aviso-linea">${pend} metrado(s) hasta el ${fechaDia(f.fin)} siguen «por verificar» u observados: no entran en esta valorización.</p>` : ''}
-      ${p.sinPU.length ? `<p class="aviso-linea mal">Sin precio unitario en PARTIDAS: ${p.sinPU.map(esc).join(', ')}. Así no se puede cerrar.</p>` : ''}
-      ${filas.length ? `<table class="tabla vol"><tr><th>Partida</th><th>Metrado</th><th>S/</th></tr>
-        ${filas.map(([it, [q, s]]) => `<tr><td>${esc(it)} <span class="s">${esc(cortar(partidaDe(it)?.desc || '', 26))}</span></td><td>${esc(fmtCant(q, partidaDe(it)?.und))}</td><td>${s.toLocaleString('es-PE', { minimumFractionDigits: 2 })}</td></tr>`).join('')}</table>` : ''}`;
-    c.querySelector('#vp-ad-ayuda').textContent = `Propuesto: ${fmtSoles(p.propuestas.amortAD)} (proporcional al adelanto). Saldo por amortizar: ${fmtSoles(p.saldos.AD)}. Vacío = propuesto.`;
-    c.querySelector('#vp-am-ayuda').textContent = `Saldo por amortizar: ${fmtSoles(p.saldos.AM)} (se calcula según la directiva de fórmulas polinómicas).`;
-    c.querySelector('#vp-ret-ayuda').textContent = `Propuesto: ${fmtSoles(p.propuestas.retencion)} (${c0.retencion ?? 0} % del total). Falta retener: ${fmtSoles(p.saldos.ret)}. Vacío = propuesto.`;
-    c.querySelector('#vp-resumen').innerHTML = `<h3 class="ficha-t">Resumen</h3><table class="tabla">
-      <tr><td>Costo directo</td><td>${fmtSoles(p.cd)}</td></tr>
-      <tr><td>Gastos generales (${c0.gg} %)</td><td>${fmtSoles(p.gg)}</td></tr>
-      <tr><td>Utilidad (${c0.utilidad} %)</td><td>${fmtSoles(p.ut)}</td></tr>
-      <tr class="total"><td>Valorización bruta</td><td>${fmtSoles(p.bruta)}</td></tr>
-      ${p.reaj ? `<tr><td>Reajuste (K = ${p.k})</td><td>${fmtSoles(p.reaj)}</td></tr>` : ''}
-      ${p.dedReajuste ? `<tr><td>Deducción del reajuste</td><td>− ${fmtSoles(p.dedReajuste)}</td></tr>` : ''}
-      ${p.amortAD ? `<tr><td>Amortización adelanto directo</td><td>− ${fmtSoles(p.amortAD)}</td></tr>` : ''}
-      ${p.amortAM ? `<tr><td>Amortización adelanto materiales</td><td>− ${fmtSoles(p.amortAM)}</td></tr>` : ''}
-      <tr><td>Subtotal sin IGV</td><td>${fmtSoles(p.sub)}</td></tr>
-      <tr><td>IGV (${c0.igv} %)</td><td>${fmtSoles(p.igv)}</td></tr>
-      <tr class="total"><td>Total (con IGV)</td><td>${fmtSoles(p.total)}</td></tr>
-      ${p.retencion ? `<tr><td>Retención de garantía</td><td>− ${fmtSoles(p.retencion)}</td></tr>` : ''}
-      ${p.otros ? `<tr><td>Otros descuentos</td><td>− ${fmtSoles(p.otros)}</td></tr>` : ''}
-      <tr class="total"><td>Neto a pagar</td><td>${fmtSoles(p.neto)}</td></tr></table>`;
-  };
-  c.querySelectorAll('input, textarea').forEach((x) => x.addEventListener('input', calcular));
-  calcular();
-  c.querySelector('#vp-volver').onclick = pantallaValorizaciones;
-  c.querySelector('#vp-cancel').onclick = pantallaValorizaciones;
-  c.querySelector('#vp-ok').onclick = async () => {
-    calcular();
-    if (!p) return;
-    if (!f.ini || f.fin < f.ini) return mostrarAviso('El periodo no es válido');
-    if (!p.sel.length) return mostrarAviso('No hay metrados verificados por valorizar hasta esa fecha');
-    if (p.sinPU.length) return mostrarAviso('Hay partidas sin precio unitario');
-    if (p.amortAD > p.saldos.AD + 0.01 || p.amortAM > p.saldos.AM + 0.01) return mostrarAviso('La amortización supera el saldo del adelanto');
-    if (p.neto < 0) return mostrarAviso('Los descuentos superan el monto de la valorización');
-    if (!navigator.onLine) return mostrarAviso('Necesitas internet para cerrar la valorización');
-    if (!confirm(`¿Cerrar la valorización N° ${n} (${fechaDia(f.ini)} al ${fechaDia(f.fin)})?\n\nTotal ${fmtSoles(p.total)} · neto ${fmtSoles(p.neto)}.\n`
-      + `Sus ${p.sel.length} metrados quedan VALORIZADOS y ya no se podrán cambiar.`)) return;
-    const b = c.querySelector('#vp-ok'); b.disabled = true; b.textContent = 'Cerrando…';
-    try {
-      const r = await A().llamar('valorizacion_cerrar', {
-        n, ini: f.ini, fin: f.fin, nMetrados: p.sel.length, k: p.k, dedReajuste: p.dedReajuste, amortAD: p.amortAD, amortAM: p.amortAM,
-        retencion: p.retencion, otros: p.otros, documento: f.documento.trim(), obs: f.obs.trim(),
-      });
-      await cargarMetrados(true);
-      const v = S.valServ.find((x) => x.n === r.n && x.estado === 'CERRADA');
-      mostrarAviso(`Valorización N° ${r.n} cerrada: total ${fmtSoles(r.total)}`, 'info');
-      if (v) verValorizacion(v); else pantallaValorizaciones();
-    } catch (e) {
-      b.disabled = false; b.textContent = `Cerrar valorización N° ${n}`;
-      if (!(await manejarAcceso(e))) mostrarAviso('No se cerró la valorización: ' + e.message);
-    }
-  };
-}
-
-function verValorizacion(v) {
-  if (!v) return;
-  const c0 = S.contrato || {}, cer = cerradas(S.valServ), ultima = cer.at(-1);
-  const anulable = S.sesion?.rol === 'admin' && v.estado === 'CERRADA' && ultima?.n === v.n;
-  const filas = Object.entries(v.partidas || {}).sort((a, b) => a[0].localeCompare(b[0], 'es', { numeric: true }));
-  const linea = (t, x, menos = false) => (x ? `<tr><td>${t}</td><td>${menos ? '− ' : ''}${fmtSoles(x)}</td></tr>` : '');
-  const c = hoja(`Valorización N° ${v.n}`, `
-    <button class="btn volver" id="vv-volver">‹ Volver</button>
-    <p>${fechaDia(v.ini)} al ${fechaDia(v.fin)} · <span class="etq ${v.estado === 'CERRADA' ? 'ok' : 'gris'}">${esc(v.estado)}</span></p>
-    ${v.estado === 'ANULADA' ? `<p class="aviso-linea mal">Anulada por ${esc(v.anuladaPor)} el ${fechaCorta(v.anulada)}: ${esc(v.motivoAnulacion)}</p>` : ''}
-    <table class="tabla">
-      ${linea('Costo directo', v.cd)}${linea(`Gastos generales (${c0.gg ?? '—'} %)`, v.gg)}${linea(`Utilidad (${c0.utilidad ?? '—'} %)`, v.utilidad)}
-      <tr class="total"><td>Valorización bruta</td><td>${fmtSoles(v.bruta)}</td></tr>
-      ${linea(`Reajuste (K = ${v.k})`, v.reajuste)}${linea('Deducción del reajuste', v.dedReajuste, true)}
-      ${linea('Amortización adelanto directo', v.amortAD, true)}${linea('Amortización adelanto materiales', v.amortAM, true)}
-      ${linea('Subtotal sin IGV', v.subtotal)}${linea(`IGV (${c0.igv ?? '—'} %)`, v.igv)}
-      <tr class="total"><td>Total (con IGV)</td><td>${fmtSoles(v.total)}</td></tr>
-      ${linea('Retención de garantía', v.retencion, true)}${linea('Otros descuentos', v.otros, true)}
-      <tr class="total"><td>Neto a pagar</td><td>${fmtSoles(v.neto)}</td></tr>
-    </table>
-    <p class="ayuda">${v.nMetrados} metrados · cerrada por ${esc(v.cerradaPor || '—')}${v.cerrada ? ' el ' + fechaCorta(v.cerrada) : ''}${v.documento ? ' · ' + esc(v.documento) : ''}</p>
-    ${v.obs ? `<p class="ayuda">${esc(v.obs)}</p>` : ''}
-    <button class="btn primario" id="vv-xlsx" style="width:100%;margin-top:6px">Descargar Excel de la valorización</button>
-    <h3 class="ficha-t">Partidas del periodo (${filas.length})</h3>
-    <table class="tabla vol"><tr><th>Partida</th><th>Metrado</th><th>S/</th></tr>
-      ${filas.map(([it, [q, s]]) => `<tr><td>${esc(it)} <span class="s">${esc(cortar(partidaDe(it)?.desc || '', 26))}</span></td><td>${esc(fmtCant(q, partidaDe(it)?.und))}</td><td>${s.toLocaleString('es-PE', { minimumFractionDigits: 2 })}</td></tr>`).join('')}
-    </table>
-    ${anulable ? `<h3 class="ficha-t">Anular la valorización</h3>
-      <p class="ayuda">Solo si la Entidad la observó o hay un error: sus metrados vuelven a «verificado» y se prepara otra vez. Queda registrada como anulada.</p>
-      <textarea id="vv-motivo" placeholder="Motivo de la anulación"></textarea>
-      <button class="btn peligro" id="vv-anular" style="width:100%;margin-top:8px">Anular valorización N° ${v.n}</button>` : ''}`);
-  c.querySelector('#vv-volver').onclick = pantallaValorizaciones;
-  c.querySelector('#vv-xlsx').onclick = async () => {
-    const antes = cer.filter((x) => x.n < v.n), obra = proyActual()?.nombre || 'Obra';
-    const blob = libroXlsx([{ nombre: `Valorización ${v.n}`, filas: filasExcel({ obra, v, partidas: S.partidas, antes, contrato: c0, cdCont: cdContrato(S.partidas) }),
-      negrita: 5, anchos: [14, 55, 7, 13, 11, 15, 13, 14, 13, 14, 13, 15, 9, 13, 15] }]);
-    await entregarArchivo(blob, `valorizacion_${v.n}_${obra.replace(/\W+/g, '_')}_${v.ini}_a_${v.fin}${v.estado === 'ANULADA' ? '_ANULADA' : ''}.xlsx`);
-  };
-  c.querySelector('#vv-anular')?.addEventListener('click', async () => {
-    const motivo = c.querySelector('#vv-motivo').value.trim();
-    if (!motivo) { c.querySelector('#vv-motivo').focus(); return mostrarAviso('Escribe el motivo de la anulación'); }
-    if (!navigator.onLine) return mostrarAviso('Necesitas internet para anular la valorización');
-    if (!confirm(`¿Anular la valorización N° ${v.n}? Sus ${v.nMetrados} metrados vuelven a «verificado».`)) return;
-    try {
-      const r = await A().llamar('valorizacion_anular', { n: v.n, motivo });
-      await cargarMetrados(true);
-      mostrarAviso(`Valorización N° ${v.n} anulada: ${r.metrados} metrados volvieron a «verificado»`, 'info');
-      pantallaValorizaciones();
-    } catch (e) { if (!(await manejarAcceso(e))) mostrarAviso('No se anuló: ' + e.message); }
-  });
 }
 
 // ---- láminas de planos (SVG del expediente) ----
@@ -1259,10 +621,13 @@ function pintarLaminaFicha(error = '') {
       <p class="ayuda">Esquema: anchos a escala, capas exageradas en vertical.</p>` : '';
     return;
   }
-  const l = tipicas.find((x) => x.clave === S.lamSel) || tipicas[0];
+  // con la sección transversal se sabe cuál corresponde; sin ella, ninguna queda marcada
+  const auto = S.fichaProg.tipo ? laminaParaTipo(S.fichaProg.tipo) : null;
+  const l = tipicas.find((x) => x.clave === auto) || tipicas.find((x) => x.clave === S.lamSel) || tipicas[0];
   const g = S.lamCache[l.clave];
   const enf = l.enfoques['Sección'] || Object.values(l.enfoques)[0];
-  c.innerHTML = `${tipicas.length > 1 ? `<div class="chips lam-tabs">${tipicas.map((x) => `<button data-l="${esc(x.clave)}" class="${x === l ? 'sel' : ''}">${esc(nombreCorto(x.titulo))}</button>`).join('')}</div>` : ''}
+  // las tres pestañas se ven, pero no se eligen: la marcada es la que toca aquí
+  c.innerHTML = `${tipicas.length > 1 ? `<div class="chips lam-tabs bloq">${tipicas.map((x) => `<button disabled class="${x === l && auto ? 'sel' : ''}">${x === l && auto ? '✔ ' : ''}${esc(nombreCorto(x.titulo))}</button>`).join('')}</div>` : ''}
     ${g ? `<button class="lam-ver" data-k="Sección">${miniatura(urlLamina(l.clave), g.W, g.H, enf)}
         <span class="lam-pie"><span>${esc(l.clave)} · ${esc(l.titulo)}</span><b>⤢ Ampliar</b></span></button>
       <div class="chips lam-chips">${Object.keys(l.enfoques).filter((k) => k !== 'Sección').map((k) => `<button data-k="${esc(k)}">${esc(k)}</button>`).join('')}
@@ -1270,10 +635,9 @@ function pintarLaminaFicha(error = '') {
       : `<div class="lam-espera">${error ? esc(error) : navigator.onLine ? 'Descargando la lámina del plano…' : 'La lámina se descargará cuando haya internet.'}</div>`}
     ${!curva.recta ? `<p class="ayuda">En las láminas el sobreancho (SA) está dibujado a la izquierda; en esta curva va al lado <b>${curva.lado === 'LI' ? 'izquierdo (LI)' : 'derecho (LD)'}</b>.</p>` : ''}
     ${otras.length ? `<div class="chips lam-chips">${otras.map((x) => `<button data-o-lam="${esc(x.clave)}">📐 ${esc(x.titulo)}</button>`).join('')}</div>` : ''}
-    <p class="ayuda">Láminas del expediente técnico. ${S.fichaProg.tipo
-      ? `Según la sección transversal, aquí la vía va ${S.fichaProg.tipo === 'a nivel' ? 'casi a nivel del terreno' : `en <b>${S.fichaProg.tipo}</b>`}${laminaParaTipo(S.fichaProg.tipo) ? `: se muestra la lámina ${esc(laminaParaTipo(S.fichaProg.tipo))}` : ''}.`
-      : 'Qué sección corresponde aquí (corte, relleno o media ladera) se ve en la sección transversal de arriba, cuando esté cargada.'}</p>`;
-  c.querySelectorAll('[data-l]').forEach((b) => b.onclick = () => { S.lamSel = b.dataset.l; pintarLaminaFicha(); });
+    <p class="ayuda">${S.fichaProg.tipo
+      ? `Aquí la vía va ${S.fichaProg.tipo === 'a nivel' ? 'casi a nivel del terreno' : `en <b>${S.fichaProg.tipo}</b>`}${auto ? `: corresponde la <b>${esc(auto)}</b>` : ''}. Toca «?» para ver cuándo va cada una.`
+      : 'La sección típica se elige sola cuando cargue la sección transversal de arriba (corte, relleno o media ladera).'}</p>`;
   c.querySelectorAll('[data-k]').forEach((b) => b.onclick = () => abrirLamina(l, b.dataset.k));
   c.querySelectorAll('[data-o-lam]').forEach((b) => b.onclick = () => abrirLamina(S.laminas.find((x) => x.clave === b.dataset.oLam), ''));
 }
@@ -1300,7 +664,7 @@ function popupElemento(e) {
     ${movido(e) ? `<br><span class="ayuda">En el expediente: Km ${fmtUbic(e.iniExp, e.finExp)}${e.ladoExp ? ' ' + e.ladoExp : ''}</span>` : ''}
     ${e.origen === 'NUEVO' ? '<br><span class="ayuda">No está en el expediente (agregado en obra)</span>' : ''}
     ${e.obs ? `<p class="ayuda">${esc(e.obs)}</p>` : ''}
-    ${e.actualizadoPor ? `<br><span class="ayuda">Último cambio:${esc(e.actualizadoPor)}${e.actualizado ? ' · ' + fechaCorta(e.actualizado) : ''}</span>` : ''}
+    ${e.actualizadoPor ? `<br><span class="ayuda">Último cambio: ${esc(e.actualizadoPor)}${e.actualizado ? ' · ' + fechaCorta(e.actualizado) : ''}</span>` : ''}
     <div class="fila" style="margin-top:8px"><button class="btn primario crece" data-a="obs">＋ Observación</button><button class="btn crece" data-a="ficha">Ficha Km</button></div>
     ${editar || proyActual()?.url ? `<div class="fila" style="margin-top:6px">${editar ? '<button class="btn crece" data-a="editar">✎ Editar / mover</button>' : ''}
       ${proyActual()?.url ? '<button class="btn crece" data-a="hist">🕘 Historial</button>' : ''}</div>` : ''}`;
@@ -1520,13 +884,13 @@ function dibujarObs() {
   for (const o of S.obs) {
     if (o.lat == null || o.estado === 'ANULADA') continue;
     const color = o.estado === 'LEVANTADA' ? '#2e7d32' : o.estado === 'EN PROCESO' ? '#1565c0' : '#e65100';
-    L.marker([o.lat, o.lon], { icon: L.divIcon({ className: '', html: `<div class="pin-obs" style="background:${color}"><span>!</span></div>`, iconSize: [26, 26], iconAnchor: [13, 26] }) })
+    L.marker([o.lat, o.lon], { icon: L.divIcon({ className: '', html: `<div class="pin-obs" style="background:${color}"><span>!</span></div>`, iconSize: [26, 26], iconAnchor: [13, 26], popupAnchor: [0, -26] }) })
       .bindPopup(() => {
         const d = document.createElement('div');
         d.innerHTML = `<h3>${esc(o.categoria)} · Km ${fmtProg(o.prog)}</h3>${esc(o.texto).slice(0, 160)}<br><span class="ayuda">${esc(o.usuario)} · ${new Date(o.fecha).toLocaleString('es-PE')}</span><button class="btn">Ver / editar</button>`;
         d.querySelector('button').onclick = () => { mapa.closePopup(); abrirObs(o.id); };
         return d;
-      }).addTo(G.obs);
+      }, POPUP).addTo(G.obs);
   }
 }
 
@@ -1558,10 +922,10 @@ function mostrarCentro() {
     : 'Buscando señal GPS…';
 }
 
-function alPosicion(lat, lon, prec, simulada = false, rumbo = null, vel = null) {
+function alPosicion(lat, lon, prec, simulada = false, rumbo = null, vel = null, alt = null) {
   if (!S.eje) return;
   S.gpsError = '';
-  S.pos = { lat, lon, prec, t: Date.now(), simulada, rumbo, vel };
+  S.pos = { lat, lon, prec, t: Date.now(), simulada, rumbo, vel, alt: alt == null || isNaN(alt) ? null : alt };
   const u = ubicarLatLon(lat, lon, S.u && Date.now() - S.u.t < 60000 ? S.u.prog : null);
   u.t = Date.now();
   S.u = u;
@@ -1576,6 +940,7 @@ function alPosicion(lat, lon, prec, simulada = false, rumbo = null, vel = null) 
   }
   if (!enVia) { mostrarCentro(); pintarEstado(); return; }
   if (S.seguir) mapa.setView([lat, lon], Math.max(mapa.getZoom(), 16), { animate: false });
+  actualizarGiro();
   pintarBarra();
   pintarEstado();
   avisos(u);
@@ -1732,7 +1097,7 @@ function iniciarGPS() {
   if (S.watch != null || S.sim || S.pausado || !S.eje) return;
   if (!('geolocation' in navigator)) { S.gpsError = 'Este teléfono no permite usar el GPS en el navegador'; mostrarCentro(); return; }
   S.watch = navigator.geolocation.watchPosition(
-    (p) => alPosicion(p.coords.latitude, p.coords.longitude, p.coords.accuracy, false, p.coords.heading, p.coords.speed),
+    (p) => alPosicion(p.coords.latitude, p.coords.longitude, p.coords.accuracy, false, p.coords.heading, p.coords.speed, p.coords.altitude),
     (err) => {
       S.gpsError = err.code === 1 ? 'Ubicación bloqueada: permítela para esta app en los ajustes del navegador' : 'Buscando señal GPS…';
       if (!S.enVia) mostrarCentro();
@@ -1751,6 +1116,7 @@ function salirDeVia() {
   S.enVia = false; S.pos = null; S.u = null; S.hist = []; S.ultTramo = null; S.avisados.clear();
   document.body.classList.remove('recorrido');
   quitarYo();
+  actualizarGiro();
 }
 
 function pausarGPS(pausar) {
@@ -1775,7 +1141,54 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 function setSeguir(v) {
   S.seguir = v;
   $('#btn-centrar').classList.toggle('activo', v && S.enVia);
+  actualizarGiro();
 }
+
+// ---- mapa orientado según tu dirección (como un navegador) ----
+// Mientras la app te sigue en la vía, el mapa gira para que lo que tienes delante quede arriba. Leaflet no gira
+// mapas: gira su contenedor, del tamaño de la diagonal del marco para que no queden esquinas vacías, y los
+// rótulos giran al revés (CSS). Al tocar el mapa vuelve al norte y deja de seguirte, para explorarlo con el dedo;
+// ◎ vuelve a seguirte y a girar. La brújula pone el norte arriba sin dejar de seguirte.
+S.giro = 0; S.norteFijo = false;
+const girando = () => S.ajustes.girarMapa !== false && S.enVia && S.seguir && !S.norteFijo && !!S.u;
+const rumboActual = () => (S.pos?.rumbo != null && !isNaN(S.pos.rumbo) && S.pos.vel > 0.8 ? S.pos.rumbo : S.u.az + (S.dir < 0 ? 180 : 0));
+function medirGiro() {
+  const el = mapa.getContainer(), W = marco.clientWidth, H = marco.clientHeight, D = Math.ceil(Math.hypot(W, H));
+  Object.assign(el.style, { width: D + 'px', height: D + 'px', left: (W - D) / 2 + 'px', top: (H - D) / 2 + 'px' });
+}
+function actualizarGiro() {
+  const el = mapa.getContainer();
+  if (!girando()) {
+    if (!el.classList.contains('girado')) return;
+    el.classList.remove('girado');
+    ['width', 'height', 'left', 'top', 'transform', '--contra'].forEach((p) => el.style.removeProperty(p));
+    S.giro = 0;
+    $('#brujula').classList.add('oculto');
+    return;
+  }
+  if (!el.classList.contains('girado')) { mapa.closePopup(); el.classList.add('girado'); medirGiro(); }
+  // el giro más corto (de 359° a 1° son 2°, no una vuelta); los cambios de menos de 3° no se notan y hacen temblar el mapa
+  const d = ((-rumboActual() - S.giro) % 360 + 540) % 360 - 180;
+  if (Math.abs(d) < 3 && el.style.transform) return;
+  S.giro += d;
+  el.style.transform = `rotate(${S.giro}deg)`;
+  el.style.setProperty('--contra', `${-S.giro}deg`);
+  $('#brujula').classList.remove('oculto');
+  $('#brujula span').style.transform = `rotate(${S.giro}deg)`;
+}
+if (window.ResizeObserver) new ResizeObserver(() => { if (mapa.getContainer().classList.contains('girado')) medirGiro(); }).observe(marco);
+// primer toque con el mapa girado: vuelve al norte (el arrastre sigue normal) y se descarta el clic de ese toque,
+// que ya no cae donde se tocó
+let tragarClic = 0;
+const tocarGirado = () => {
+  if (!mapa.getContainer().classList.contains('girado')) return;
+  tragarClic = Date.now() + 500;
+  setSeguir(false);
+  mostrarAviso('Mapa con el norte arriba para que lo explores. Toca ◎ para volver a seguirte', 'info');
+};
+['pointerdown', 'touchstart', 'mousedown', 'wheel'].forEach((t) => mapa.getContainer().addEventListener(t, tocarGirado, { capture: true, passive: true }));
+mapa.getContainer().addEventListener('click', (e) => { if (Date.now() < tragarClic) { e.stopPropagation(); e.preventDefault(); } }, { capture: true });
+$('#brujula').onclick = () => { S.norteFijo = true; actualizarGiro(); mostrarAviso('Norte arriba. Toca ◎ para que el mapa vuelva a girar contigo', 'info'); };
 
 // ---- modo demostración: recorre el eje sin salir de la oficina ----
 function iniciarSim(desde, kmh, sentido) {
@@ -1811,7 +1224,7 @@ function pintarEstado(extra) {
   else if (S.gpsError && !S.sim) partes.push(`<span class="mal">${esc(S.gpsError.split(':')[0])}</span>`);
   if (S.ajustes.voz && !S.audioListo && p) partes.push('<button class="chip">🔇 Toca la pantalla para activar la voz</button>');
   if (!navigator.onLine) partes.push('<span class="mal">Sin internet</span>');
-  const pend = S.obs.filter((o) => o.sync !== 'ok').length + S.elemPend.length + S.metPend.length;
+  const pend = S.obs.filter((o) => o.sync !== 'ok').length + S.elemPend.length;
   if (pend && p?.url) partes.push(`<span class="mal">${pend} por enviar</span>`);
   if (extra) partes.push(`<span class="mal">${esc(extra)}</span>`);
   $('#estado').innerHTML = partes.join(' · ');
@@ -1839,13 +1252,8 @@ function aplicarDatos(datos) {
   S.secJuegos = leerJuegosSecc(datos);
   const firmaS = S.secJuegos.map((j) => j.clave + '|' + j.actualizado).join(';');
   if (firmaS !== S.secFirma) { S.secFirma = firmaS; colaSecciones(); }
-  S.partidas = leerPartidas(datos.partidas);
-  S.contrato = datos.contrato || null; // solo llega a Acceso total y al administrador
-  // la capa de avance solo aparece para quien ve los metrados
-  if (conMetrados() !== !!S.capaAvance) {
-    if (conMetrados()) capas.addOverlay(G.avance, 'Avance de metrados'); else { capas.removeLayer(G.avance); G.avance.remove(); }
-    S.capaAvance = conMetrados();
-  }
+  S.curvas = leerCurvas(datos);
+  S.actividades = (datos.actividades || []).map(String).filter(Boolean);
   dibujarProyecto();
   if (S.eje && S.encuadrar && !S.enVia) mapa.fitBounds(L.latLngBounds(S.ejeLL), { padding: [20, 20] });
   S.encuadrar = false;
@@ -1863,16 +1271,14 @@ async function abrirProyecto(id) {
   if (p.url && S.sesion.estado !== 'AUTORIZADO' && !(await comprobarAcceso())) return;
   S.obs = await obsDB.todas(id);
   S.elemPend = (await kv.get('elem_pend:' + id)) || [];
-  S.metPend = (await kv.get('met_pend:' + id)) || [];
-  const met = await kv.get('met:' + id);
-  S.metServ = met?.lista || []; S.metVer = met?.version || ''; S.valServ = met?.valorizaciones || [];
+  // los metrados y valorizaciones de la versión 4 ya no son de esta app: su copia (con montos) se borra del teléfono
+  kv.del('met:' + id).catch(() => {});
   // logo cargado en este celular para esta obra (tiene prioridad sobre el del proyecto)
   const ll = await kv.get('logo:' + id);
   S.logoLocal = ll ? imagenDe(ll) : null;
   S.encuadrar = true;
   const cache = await kv.get('datos:' + id);
   if (cache) aplicarDatos(cache);
-  aplicarMetrados();
   pintarEstado();
   if (p.url) await actualizarDatos(!cache);
   iniciarGPS();
@@ -1882,8 +1288,7 @@ async function abrirProyecto(id) {
 function vaciarPantalla() {
   Object.values(S.lamURL).forEach((u) => URL.revokeObjectURL(u));
   Object.assign(S, { datos: null, eje: null, ejeLL: null, elementos: [], puntos: [], secciones: [], obs: [], logo: null, logoLocal: null, pendientes: 0,
-    laminas: [], lamCache: {}, lamURL: {}, lamFirma: '', elemPend: [], secJuegos: [], secCache: {}, secFirma: '',
-    partidas: [], metServ: [], metPend: [], metrados: [], metVer: '', contrato: null, valServ: [] });
+    laminas: [], lamCache: {}, lamURL: {}, lamFirma: '', elemPend: [], secJuegos: [], secCache: {}, secFirma: '', curvas: [], actividades: [] });
   dibujarProyecto();
   $('#btn-menu').dataset.n = '';
 }
@@ -1908,8 +1313,6 @@ async function actualizarDatos(forzar = false, avisar = false) {
       aplicarDatos(d);
       if (habia) mostrarAviso('Se actualizaron el eje y los elementos del proyecto', 'info');
     } else if (avisar) mostrarAviso('Los datos ya están al día', 'info');
-    // metrados: tienen su propia versión (cambian a diario y no obligan a bajar todo el proyecto)
-    await cargarMetrados(forzar, v.versionMet);
     // láminas que no se pudieron descargar antes
     if (S.laminas.some((l) => !S.lamCache[l.clave]?.svg)) colaLaminas();
     if (S.secJuegos.some((j) => !S.secCache[j.clave])) colaSecciones();
@@ -2042,8 +1445,8 @@ async function comprobarAcceso() {
 }
 
 async function cerrarSesion() {
-  const pend = S.obs.filter((o) => o.sync !== 'ok').length + S.elemPend.length + S.metPend.length;
-  const msg = pend ? `Tienes ${pend} observaciones, cambios de elementos o metrados sin enviar: se perderán.\n\n¿Cerrar sesión igual?`
+  const pend = S.obs.filter((o) => o.sync !== 'ok').length + S.elemPend.length;
+  const msg = pend ? `Tienes ${pend} observaciones o cambios de elementos sin enviar: se perderán.\n\n¿Cerrar sesión igual?`
     : 'Al cerrar sesión se borran de este teléfono los datos del proyecto (se vuelven a descargar al entrar).\n\n¿Continuar?';
   if (!confirm(msg)) return;
   cerrarHoja();
@@ -2084,36 +1487,6 @@ async function sincronizar() {
       aplicarDatos(datos);
       if (!rechazados) mostrarAviso(enviados > 1 ? `${enviados} cambios de elementos guardados` : 'Cambio del elemento guardado', 'info');
     } else if (rechazados) aplicarDatos(S.datos);
-    // metrados: registros, sus fotos (de a una, son pesadas) y cambios de estado, en el orden en que se hicieron
-    let metOk = 0, metNo = 0;
-    while (S.metPend.length) {
-      const op = S.metPend[0];
-      try {
-        if (op.op === 'estado') await A.enviar('metrado_estado', { id: op.id, estado: op.estado, nota: op.nota });
-        else {
-          if (!op.soloFotos && !op.enviado) {
-            await A.enviar('metrado_guardar', { m: op.m, motivo: op.motivo || '', fotos: [] });
-            op.enviado = true; await kv.set('met_pend:' + p.id, S.metPend);
-          }
-          while (op.fotos?.length) {
-            const f = op.fotos[0];
-            await A.enviar('metrado_guardar', { m: { id: op.m.id }, soloFotos: true, fotos: [{ id: f.id, nombre: f.nombre, datos: f.datos.split(',')[1] }] });
-            op.fotos.shift(); await kv.set('met_pend:' + p.id, S.metPend);
-          }
-        }
-        metOk++;
-      } catch (e) {
-        if (!(e instanceof ErrorServidor) || ['SESION', 'PENDIENTE', 'REVOCADO', 'ACTUALIZAR'].includes(e.codigo)) throw e;
-        metNo++;
-        mostrarAviso(`No se guardó el metrado: ${e.message}`);
-      }
-      S.metPend.shift();
-      await kv.set('met_pend:' + p.id, S.metPend);
-    }
-    if (metOk || metNo) {
-      await cargarMetrados(true);
-      if (!metNo) mostrarAviso(metOk > 1 ? `${metOk} cambios de metrados guardados` : 'Metrado guardado', 'info');
-    }
     for (const o of S.obs.filter((x) => x.sync !== 'ok')) {
       const { fotos: _, ...resto } = o;
       const obs = { ...resto, fotos: undefined };
@@ -2149,7 +1522,6 @@ async function sincronizar() {
 
 // ================= hoja inferior (pantallas) =================
 function hoja(titulo, html, alCerrar) {
-  S.refrescarMet = null; // cada pantalla de metrados vuelve a ponerlo
   $('#hoja-titulo').textContent = titulo;
   const c = $('#hoja-cuerpo');
   c.innerHTML = html; c.scrollTop = 0;
@@ -2172,14 +1544,11 @@ function menu() {
     <div class="lista-menu">
     ${admin ? `<button data-a="usuarios"><span class="ic">👥</span>Usuarios y permisos${S.pendientes ? `<span class="nota" style="color:var(--mal);font-weight:700">${S.pendientes} por autorizar</span>` : ''}</button>
     <button data-a="datos"><span class="ic">🛠️</span>Datos del proyecto<span class="nota">eje, elementos, logo</span></button>` : ''}
-    <button data-a="buscar"><span class="ic">🔎</span>Ir a una progresiva</button>
-    <button data-a="ficha"><span class="ic">📋</span>Ficha de esta progresiva<span class="nota">sección y paquete</span></button>
-    <button data-a="puntos"><span class="ic">📍</span>Puntos de control<span class="nota">${S.puntos.length}</span></button>
-    ${conMetrados() ? `<button data-a="met"><span class="ic">📏</span>Metrados ejecutados<span class="nota">${notaMenuMetrados()}</span></button>` : ''}
-    ${conValorizaciones() ? `<button data-a="val"><span class="ic">💰</span>Valorizaciones<span class="nota">${notaMenuValorizaciones()}</span></button>` : ''}
-    ${puede('tecnico') && S.secJuegos.length ? '<button data-a="vol"><span class="ic">📐</span>Volúmenes por tramo<span class="nota">según secciones</span></button>' : ''}
-    <button data-a="elementos"><span class="ic">🧱</span>Elementos de obra<span class="nota">${S.elementos.length}</span></button>
+    <button data-a="nuevaobs"><span class="ic">＋</span>Nueva observación<span class="nota">con fotos</span></button>
     <button data-a="obs"><span class="ic">📝</span>Observaciones<span class="nota">${S.obs.filter((o) => o.estado !== 'ANULADA').length}${pend ? ` · ${pend} por enviar` : ''}</span></button>
+    <button data-a="puntos"><span class="ic">📍</span>Puntos de control<span class="nota">${S.puntos.length}</span></button>
+    <button data-a="elementos"><span class="ic">🧱</span>Elementos de obra<span class="nota">${S.elementos.length}</span></button>
+    ${puede('tecnico') && S.secJuegos.length ? '<button data-a="vol"><span class="ic">📐</span>Volúmenes por tramo<span class="nota">corte y relleno cada 5 km</span></button>' : ''}
     <button data-a="gps"><span class="ic">${S.pausado ? '▶️' : '⏸️'}</span>${S.pausado ? 'Reanudar GPS' : 'Pausar GPS (ahorrar batería)'}</button>
     <button data-a="proyectos"><span class="ic">📁</span>Proyectos<span class="nota">${esc(proyActual()?.nombre || 'ninguno')}</span></button>
     <button data-a="actualizar"><span class="ic">🔄</span>Actualizar datos ahora</button>
@@ -2190,12 +1559,41 @@ function menu() {
     ${remoto && S.sesion ? '<button data-a="salir"><span class="ic">🔒</span>Cerrar sesión</button>' : ''}
   </div><p class="ayuda" style="text-align:center;margin-top:14px">Recorrido de Obra v${VERSION_APP}</p>`);
   c.querySelectorAll('.lista-menu button').forEach((b) => b.onclick = () => ({
-    buscar: pantallaBuscar, elementos: pantallaElementos, obs: pantallaObs, proyectos: pantallaProyectos,
+    nuevaobs: () => abrirObs(), elementos: pantallaElementos, obs: pantallaObs, proyectos: pantallaProyectos,
     gps: () => { cerrarHoja(); pausarGPS(!S.pausado); },
     actualizar: () => { cerrarHoja(); actualizarDatos(true, true); }, ajustes: pantallaAjustes, sello: pantallaSello, demo: pantallaDemo, ayuda: pantallaAyuda,
     usuarios: pantallaUsuarios, datos: () => { location.href = 'admin.html'; }, salir: cerrarSesion,
-    ficha: fichaAqui, puntos: pantallaPuntos, vol: pantallaVolumenes, met: () => pantallaMetrados(), val: pantallaValorizaciones,
+    puntos: pantallaPuntos, vol: pantallaVolumenes,
   })[b.dataset.a]());
+}
+
+// Secciones transversales: la de donde estás (o la de la mira + del mapa) o la de una progresiva que escribas
+function pantallaSecciones() {
+  if (!S.eje) return mostrarAviso('El proyecto aún no tiene el eje cargado');
+  const c = hoja('Secciones transversales', `
+    <div class="opciones-sx">
+      <button class="btn primario" id="sx-actual">📍 Actual<span>${S.enVia && S.u ? `Km ${fmtProg(S.u.prog)}, donde estás` : 'la del centro del mapa (mira +)'}</span></button>
+      <button class="btn" id="sx-poner">⌨ Poner progresiva<span>escribe el Km y ve a esa sección</span></button>
+    </div>
+    <div id="sx-form" class="oculto">
+      <label class="campo" for="sx-prog">Progresiva</label>
+      <input id="sx-prog" type="text" inputmode="decimal" placeholder="Ej. 12+500">
+      <p class="ayuda">Como en los planos (12+500) o en metros (12500). La vía va de ${fmtProg(S.eje.inicio)} a ${fmtProg(S.eje.fin)}.</p>
+      <button class="btn primario" id="sx-ir" style="width:100%">Ir a la sección</button>
+    </div>`);
+  const inp = c.querySelector('#sx-prog');
+  c.querySelector('#sx-actual').onclick = fichaAqui;
+  c.querySelector('#sx-poner').onclick = () => { c.querySelector('#sx-form').classList.remove('oculto'); inp.focus(); };
+  const ir = () => {
+    const p = parseProg(inp.value);
+    if (p == null) return mostrarAviso('Escribe una progresiva válida, por ejemplo 12+500');
+    if (p < S.eje.inicio || p > S.eje.fin) return mostrarAviso(`La vía va de ${fmtProg(S.eje.inicio)} a ${fmtProg(S.eje.fin)}`);
+    setSeguir(false);
+    mapa.setView(S.eje.puntoLatLon(p), Math.max(mapa.getZoom(), 17));
+    fichaProgresiva(p);
+  };
+  c.querySelector('#sx-ir').onclick = ir;
+  inp.onkeydown = (e) => { if (e.key === 'Enter') ir(); };
 }
 
 // Ficha en tu posición (en la vía) o en el centro del mapa (mira +)
@@ -2203,7 +1601,7 @@ function fichaAqui() {
   if (!S.eje) return;
   if (S.enVia && S.u) return fichaProgresiva(S.u.prog);
   const c = mapa.getCenter(), u = ubicarLatLon(c.lat, c.lng);
-  if (u.dist > 500) return mostrarAviso('Acerca el centro del mapa (mira +) a la vía o busca una progresiva');
+  if (u.dist > 500) return mostrarAviso('Acerca el centro del mapa (mira +) a la vía o usa «Poner progresiva»');
   fichaProgresiva(u.prog);
 }
 $('#prog').addEventListener('click', fichaAqui);
@@ -2237,7 +1635,7 @@ async function pantallaUsuarios() {
     return g.length ? `<h3 class="grupo-usuarios">${titulo} (${g.length})</h3>${g.map(fila).join('')}` : '';
   };
   c.innerHTML = `<p class="ayuda">Quien abre la app e inicia sesión por primera vez aparece aquí como solicitud.
-      <b>Campo</b>: mapa, recorrido y observaciones · <b>Técnico</b>: + secciones, cambios de elementos y registro de metrados · <b>Acceso total</b>: + verifica u observa los metrados.</p>
+      <b>Campo</b>: mapa, recorrido, secciones, fotos y observaciones · <b>Técnico</b> y <b>Acceso total</b>: + mueven, agregan o anulan elementos de obra.</p>
     ${grupo('PENDIENTE', 'Solicitudes por autorizar') || '<p class="ayuda">No hay solicitudes pendientes.</p>'}
     ${grupo('AUTORIZADO', 'Autorizados')}${grupo('DESACTIVADO', 'Desactivados')}${grupo('RECHAZADO', 'Rechazados')}
     <div class="botones"><button class="btn" id="u-registro">Registro de accesos</button><button class="btn peligro" id="u-cerrar">Cerrar todas las sesiones</button></div>`;
@@ -2273,26 +1671,6 @@ async function pantallaRegistro() {
     c.innerHTML = `<p class="ayuda">Últimos ${registro.length} movimientos (el registro completo está en la hoja REGISTRO).</p>` +
       registro.map((r) => `<div class="registro-fila"><b>${fechaCorta(r.FECHA)}</b> · ${esc(r.CORREO)}<br>${esc(r.ACCION)}${r.DETALLE ? ` <span class="ayuda">${esc(r.DETALLE)}</span>` : ''}</div>`).join('');
   } catch (e) { if (!(await manejarAcceso(e))) c.innerHTML = `<p class="ayuda">No se pudo cargar: ${esc(e.message)}</p>`; }
-}
-
-function pantallaBuscar() {
-  const c = hoja('Ir a una progresiva', `
-    <label class="campo" for="b-prog">Progresiva</label>
-    <input id="b-prog" type="text" inputmode="decimal" placeholder="Ej. 12+500">
-    <p class="ayuda">Escribe como en los planos: 12+500, o en metros: 12500.</p>
-    <div class="botones"><button class="btn" id="b-cancel">Cancelar</button><button class="btn primario" id="b-ir">Ir</button></div>`);
-  const inp = c.querySelector('#b-prog'); inp.focus();
-  const ir = () => {
-    const p = parseProg(inp.value);
-    if (p == null || !S.eje) return mostrarAviso('Escribe una progresiva válida, por ejemplo 12+500');
-    if (p < S.eje.inicio || p > S.eje.fin) return mostrarAviso(`La vía va de ${fmtProg(S.eje.inicio)} a ${fmtProg(S.eje.fin)}`);
-    setSeguir(false);
-    mapa.setView(S.eje.puntoLatLon(p), 17);
-    fichaProgresiva(p);
-  };
-  c.querySelector('#b-ir').onclick = ir;
-  inp.onkeydown = (e) => { if (e.key === 'Enter') ir(); };
-  c.querySelector('#b-cancel').onclick = cerrarHoja;
 }
 
 function pantallaElementos() {
@@ -2370,19 +1748,91 @@ function exportarCSV() {
   a.click();
 }
 
-// Texto del sello de las fotos: progresiva, coordenadas, fecha, usuario y obra
+// Texto del sello de las fotos, en el orden de la plantilla de Timestamp de la supervisión: progresiva (primero y
+// resaltada), actividad, fecha y hora, UTM con zona, rumbo de la cámara, altitud del GPS, usuario y obra
 // (el lado no va en la foto; queda registrado en la observación)
-function lineasSello() {
-  const lineas = [];
-  if (S.pos && Date.now() - S.pos.t < 20000 && S.u) {
+const BANDAS_UTM = 'CDEFGHJKLMNPQRSTUVWX';
+const RUMBOS_SELLO = ['N', 'NE', 'E', 'SE', 'S', 'SO', 'O', 'NO'];
+function lineasSello(rumbo = null, actividad = '') {
+  const lineas = [], gps = S.pos && Date.now() - S.pos.t < 20000 && S.u;
+  lineas.push(!gps ? 'Sin señal GPS' : S.u.dist <= EN_VIA_M ? `Km ${fmtProg(S.u.prog, 1)}` : `Fuera de la vía · ${(S.u.dist / 1000).toFixed(1)} km del eje`);
+  if (actividad) lineas.push(`Actividad: ${actividad}`);
+  lineas.push(new Date().toLocaleString('es-PE', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' }));
+  if (gps) {
     const [E, N] = latLonAUtm(S.pos.lat, S.pos.lon, S.eje.zona, S.eje.sur);
-    lineas.push(S.u.dist <= EN_VIA_M ? `Km ${fmtProg(S.u.prog, 1)}` : `Fuera de la vía · ${(S.u.dist / 1000).toFixed(1)} km del eje`);
-    lineas.push(`${S.pos.lat.toFixed(6)}, ${S.pos.lon.toFixed(6)}${S.pos.simulada ? ' (simulación)' : ''}`);
-    lineas.push(`E ${E.toFixed(1)}  N ${N.toFixed(1)}`);
-  } else lineas.push('Sin señal GPS');
-  lineas.push(`${new Date().toLocaleString('es-PE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' })} · ${S.ajustes.nombre}`);
+    const banda = BANDAS_UTM[Math.max(0, Math.min(19, Math.floor((S.pos.lat + 80) / 8)))];
+    lineas.push(`${S.eje.zona}${banda} ${Math.round(E)} ${Math.round(N)}${S.pos.simulada ? ' (simulación)' : ''}`);
+  }
+  if (rumbo != null) lineas.push(`${Math.round(rumbo) % 360}° ${RUMBOS_SELLO[Math.round(rumbo / 45) % 8]}`);
+  if (gps && S.pos.alt != null) lineas.push(`${S.pos.alt.toFixed(1)} m.s.n.m. (GPS)`);
+  if (S.ajustes.nombre) lineas.push(S.ajustes.nombre);
   if (proyActual()) lineas.push(proyActual().nombre);
   return lineas;
+}
+
+// ---- foto suelta (botón 📷 Foto): se elige la actividad, se toma con el sello y queda en el teléfono ----
+// No es una observación: no va a la hoja del proyecto. En Android y en la PC se descarga sola (queda en
+// «Descargas», que la galería muestra); en iPhone, al terminar, «Guardar en Fotos» abre Compartir → Guardar imagen.
+const ACTIVIDADES_BASE = ['Trabajos preliminares', 'Desbroce y limpieza', 'Corte (excavación)', 'Relleno y terraplén', 'Conformación de DME',
+  'Perfilado y compactación de subrasante', 'Subbase granular', 'Base granular', 'Imprimación asfáltica', 'Tratamiento superficial bicapa',
+  'Alcantarillas', 'Cunetas', 'Badenes', 'Zanjas de coronación', 'Muros', 'Puentes', 'Señalización y seguridad vial', 'Protección ambiental', 'Otro'];
+const esIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+async function tomarFoto() {
+  if (!S.eje) return mostrarAviso('Primero agrega un proyecto');
+  if (!S.ajustes.nombre) return pantallaNombre(tomarFoto);
+  const lista = S.actividades.length ? S.actividades : ACTIVIDADES_BASE, ultima = (await kv.get('actividad')) || '';
+  const c = hoja('¿Qué actividad fotografías?', `
+    <div class="actividades">${lista.map((a) => `<button class="btn ${a === ultima ? 'primario' : ''}" data-act="${esc(a)}">${esc(a)}</button>`).join('')}</div>
+    <p class="ayuda">La foto lleva la actividad, la progresiva, las coordenadas, la fecha y tu nombre, y se guarda en tu teléfono (no es una observación).</p>`);
+  c.querySelectorAll('[data-act]').forEach((b) => b.onclick = async () => {
+    const act = b.dataset.act;
+    await kv.set('actividad', act).catch(() => {});
+    cerrarHoja();
+    camaraFoto(act);
+  });
+}
+
+function camaraFoto(act) {
+  const fotos = [];
+  let n = 0;
+  abrirCamara({
+    lineas: (rumbo) => lineasSello(rumbo, act),
+    contexto: () => (S.pos && Date.now() - S.pos.t < 20000 ? { lat: S.pos.lat, lon: S.pos.lon, eje: S.ejeLL } : null),
+    opciones: {
+      logo: S.ajustes.fotoLogo ? logoFotos() : null,
+      mapa: S.ajustes.fotoMapa, brujula: S.ajustes.fotoBrujula, estilo: S.ajustes.estiloFoto,
+    },
+    alFoto: async (f) => {
+      const km = S.u && S.enVia ? 'Km' + fmtProg(S.u.prog).replace('+', '-') + '_' : '';
+      const hora = new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 19).replace(/\D/g, '');
+      const nombre = `${act.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\W+/g, '_')}_${km}${hora}_${++n}.jpg`;
+      const archivo = new File([await (await fetch(f.datos)).blob()], nombre, { type: 'image/jpeg' });
+      if (esIOS()) fotos.push(archivo); else descargar(archivo);
+    },
+    alCerrar: () => { if (fotos.length) ofrecerGuardar(fotos); },
+  });
+}
+
+function descargar(archivo) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(archivo); a.download = archivo.name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
+// iPhone: guardar en Fotos necesita un toque del usuario (Compartir → Guardar imagen)
+function ofrecerGuardar(fotos) {
+  const c = hoja('Guardar las fotos', `
+    <p>${fotos.length} foto${fotos.length > 1 ? 's' : ''} lista${fotos.length > 1 ? 's' : ''}.</p>
+    <button class="btn primario" id="fg-ok" style="width:100%;min-height:56px">💾 Guardar en Fotos</button>
+    <p class="ayuda">Se abre «Compartir»: elige <b>Guardar imagen</b>${fotos.length > 1 ? ` (o «Guardar ${fotos.length} imágenes»)` : ''}.</p>`);
+  c.querySelector('#fg-ok').onclick = async () => {
+    try {
+      if (navigator.canShare?.({ files: fotos })) await navigator.share({ files: fotos });
+      else fotos.forEach(descargar);
+      cerrarHoja();
+    } catch (e) { if (e.name !== 'AbortError') mostrarAviso('No se pudieron guardar: ' + e.message); }
+  };
 }
 
 // ---- formulario de observación ----
@@ -2647,6 +2097,7 @@ function pantallaAjustes() {
       <label><input type="checkbox" id="a-voz" ${a.voz ? 'checked' : ''}> Voz</label>
       <label><input type="checkbox" id="a-vib" ${a.vibrar ? 'checked' : ''}> Vibración</label>
       <label><input type="checkbox" id="a-pant" ${a.pantalla ? 'checked' : ''}> Pantalla siempre encendida</label>
+      <label><input type="checkbox" id="a-girar" ${a.girarMapa !== false ? 'checked' : ''}> Girar el mapa con mi dirección</label>
     </div>
     <label class="campo" for="a-cada">Avisar la progresiva cada</label>
     ${opc('a-cada', [0, 50, 100, 200, 500, 1000], a.cada, (v) => (v ? `${v} m` : 'No avisar'))}
@@ -2664,12 +2115,13 @@ function pantallaAjustes() {
     const marcados = [...c.querySelectorAll('#a-tipos input:checked')].map((x) => x.value);
     Object.assign(S.ajustes, {
       nombre: c.querySelector('#a-nombre').value.trim(), voz: c.querySelector('#a-voz').checked,
-      vibrar: c.querySelector('#a-vib').checked, pantalla: c.querySelector('#a-pant').checked,
+      vibrar: c.querySelector('#a-vib').checked, pantalla: c.querySelector('#a-pant').checked, girarMapa: c.querySelector('#a-girar').checked,
       cada: +c.querySelector('#a-cada').value, distAviso: +c.querySelector('#a-dist').value, fueraEje: +c.querySelector('#a-fuera').value,
       tipos: marcados.length === tipos.length ? null : marcados,
     });
     await kv.set('ajustes', S.ajustes);
     if (S.ajustes.pantalla) pedirPantalla(); else soltarPantalla();
+    actualizarGiro();
     cerrarHoja(); mostrarAviso('Ajustes guardados', 'info'); pintarEstado();
   };
 }
@@ -2748,9 +2200,9 @@ function pantallaSello() {
     // sin GPS: el punto del eje más cercano al centro del mapa, para que el minimapa muestre la vía
     let centro = gps ? { lat: S.pos.lat, lng: S.pos.lon } : mapa.getCenter();
     if (!gps && S.eje) { const [la, lo] = S.eje.puntoLatLon(ubicarLatLon(centro.lat, centro.lng).prog); centro = { lat: la, lng: lo }; }
-    const lineas = gps ? lineasSello() : ['Km 10+337.8', '-5.180723, -78.900982', 'E 732671.9  N 9426973.8',
-      `${new Date().toLocaleString('es-PE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' })} · ${S.ajustes.nombre || 'Usuario'}`,
-      proyActual()?.nombre || 'Obra'];
+    const lineas = gps ? lineasSello(activo('brujula') ? 245 : null, 'Cunetas') : ['Km 10+337.8', 'Actividad: Cunetas',
+      new Date().toLocaleString('es-PE', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' }),
+      '17M 732672 9426974', ...(activo('brujula') ? ['245° SO'] : []), '558.9 m.s.n.m. (GPS)', S.ajustes.nombre || 'Usuario', proyActual()?.nombre || 'Obra'];
     await componer(cv, {
       lineas, logo: activo('logo') ? (logoFotos() || ejemplo) : null, rumbo: activo('brujula') ? 245 : null, estilo: leer(),
       mapa: activo('mapa') && S.ejeLL ? { lat: centro.lat, lon: centro.lng, eje: S.ejeLL } : null,
@@ -2846,24 +2298,24 @@ function pantallaAyuda() {
       <li>Al abrir la app el GPS se enciende solo. Arriba verás la progresiva donde estás y a qué lado del eje vas (izquierda o derecha <b>según hacia dónde avanzas</b>).</li>
       <li>El indicador <b>▲ hacia 56+687</b> muestra tu sentido de avance. Se detecta solo al moverte; si estás quieto y está al revés, tócalo para invertirlo.</li>
       <li>La app avisa con voz y vibración cada 100 m y al acercarte a cada elemento, diciendo si está a tu izquierda o a tu derecha. Toca la pantalla una vez al abrir la app para activar la voz.</li>
-      <li><b>📷 Foto</b> o <b>＋ Observación</b>: la cámara de la app imprime en la foto la progresiva, el lado, las coordenadas, la fecha y tu nombre. También puedes adjuntar fotos de TimeStampCam desde «Galería».</li>
+      <li><b>📷 Foto</b>: eliges la actividad y tomas la foto; lleva impresa la actividad, la progresiva, las coordenadas, la fecha y tu nombre, y se guarda en tu teléfono (en Android, en «Descargas»; en iPhone, «Guardar en Fotos» al terminar). No es una observación.</li>
+      <li>☰ → <b>Nueva observación</b>: categoría, descripción y fotos con el mismo sello; se envían a la hoja del proyecto.</li>
       <li>Sin señal también funciona: las observaciones se guardan en el teléfono y se envían solas cuando vuelve internet.</li>
       <li>Lejos de la vía (o con el GPS en pausa), la mira <b>+</b> del centro del mapa te dice la progresiva del punto que mires.</li>
       <li>En el mapa: cuadros de color = elementos de obra (cada tipo con su dibujo), flecha azul = tú, gota = observación, triángulo negro = BM, triángulo azul = punto geodésico (rojo si está observado).</li>
       <li>Técnicos y administrador: en el elemento, <b>✎ Editar / mover</b> para cambiar su progresiva o lado (con tu GPS o la mira del mapa), su estado o anularlo; en ☰ → Elementos de obra, <b>＋ Nuevo elemento</b>. Cada cambio pide el motivo y el documento y queda en el <b>historial</b>; la ubicación del expediente se ve como un punto gris.</li>
-      <li>Toca la vía o la progresiva de arriba para abrir la <b>ficha de esa progresiva</b>: curva, sección transversal, láminas de la sección típica del plano (tócalas para ampliar), paquete estructural, elementos, metrados, puntos de control y observaciones cercanas.</li>
-      <li>Técnicos: ☰ → <b>Metrados ejecutados</b> → <b>＋ Registrar metrado</b>: partida, fecha, tramo (con tu GPS o la mira), lado, cantidad, sustento y fotos. «Calcular» propone el metrado con las secciones del tramo. Queda <b>por verificar</b> hasta que Acceso total o el administrador lo verifique u observe; solo lo verificado suma al avance. En el mapa, capa «Avance de metrados».</li>
-      <li>Acceso total y administrador: ☰ → <b>Valorizaciones</b> prepara la valorización del mes con los metrados verificados (P.U., gastos generales, utilidad, reajuste, amortizaciones, IGV y retención), la cierra y la descarga en Excel.</li>
+      <li><b>Secciones transversales</b> (abajo): «Actual» abre la sección donde estás (o la de la mira + del mapa); «Poner progresiva» te lleva a la que escribas. También se abre tocando la vía o la progresiva de arriba. Ahí están la sección transversal, la sección típica del plano, el paquete estructural, la curva (PC, PI, PT, radio), los elementos, los puntos de control y las observaciones cercanas.</li>
       <li>Para ahorrar batería: ☰ → <b>Pausar GPS</b>.</li>
     </ol>
     <p class="ayuda">En iPhone, los avisos funcionan con la app abierta y la pantalla encendida.</p>`);
 }
 
 // ================= botones y arranque =================
-$('#btn-obs').onclick = () => abrirObs();
-$('#btn-foto').onclick = () => abrirObs(null, { camara: true });
+$('#btn-secc').onclick = pantallaSecciones;
+$('#btn-foto').onclick = tomarFoto;
 $('#btn-menu').onclick = menu;
 $('#btn-centrar').onclick = () => {
+  S.norteFijo = false;
   if (S.pos) {
     if (S.enVia) setSeguir(true);
     mapa.setView([S.pos.lat, S.pos.lon], Math.max(mapa.getZoom(), 16));

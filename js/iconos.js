@@ -29,8 +29,16 @@ const P = {
   OTR: '<circle cx="12" cy="12" r="8"/><path d="M12 11v5.5"/><circle cx="12" cy="7.8" r=".6"/>',
 };
 
-export function svgTipo(tipo, tam = 20) {
-  return `<svg viewBox="0 0 24 24" width="${tam}" height="${tam}" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[tipo] || P.OTR}</svg>`;
+// En los colores claros (amarillo, celeste, cian, ocre) el dibujo va oscuro para que se vea; en los demás, blanco
+export function trazoPara(color) {
+  const m = /^#?([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i.exec(String(color || ''));
+  if (!m) return '#fff';
+  const [r, g, b] = m.slice(1).map((h) => { const c = parseInt(h, 16) / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.3 ? '#1b1f23' : '#fff';
+}
+
+export function svgTipo(tipo, tam = 20, trazo = '#fff') {
+  return `<svg viewBox="0 0 24 24" width="${tam}" height="${tam}" fill="none" stroke="${trazo}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[tipo] || P.OTR}</svg>`;
 }
 
 // Icono en el mapa (Leaflet)
@@ -38,14 +46,14 @@ export function svgTipo(tipo, tam = 20) {
 export function iconoElemento(tipo, color, clase = '') {
   return L.divIcon({
     className: 'mk-elem' + (clase ? ' ' + clase : ''),
-    html: `<div class="ie" style="background:${color}">${svgTipo(tipo)}</div>`,
+    html: `<div class="ie" style="background:${color}">${svgTipo(tipo, 20, trazoPara(color))}</div>`,
     iconSize: [32, 32], iconAnchor: [16, 16], popupAnchor: [0, -16],
   });
 }
 
 // Icono pequeño para listas y leyendas
 export const miniTipo = (tipo, color, tam = 26) =>
-  `<span class="ie-mini" style="background:${color};width:${tam}px;height:${tam}px">${svgTipo(tipo, Math.round(tam * .68))}</span>`;
+  `<span class="ie-mini" style="background:${color};width:${tam}px;height:${tam}px">${svgTipo(tipo, Math.round(tam * .68), trazoPara(color))}</span>`;
 
 // Punto de control: triángulo topográfico. Geodésico = azul con centro blanco; BM = negro.
 // Observado = rojo; reemplazado o anulado = gris. La etiqueta con el código se ve de cerca.

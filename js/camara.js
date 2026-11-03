@@ -1,9 +1,9 @@
-// Cámara de obra: vista en vivo y foto con un sello impreso en la imagen, al estilo de las
-// apps de cámara GPS pero con la progresiva del proyecto:
-//   arriba a la izquierda   logo del supervisor (se configura por proyecto)
-//   arriba a la derecha     brújula con la aguja hacia donde apunta la cámara
-//   abajo a la izquierda    minimapa satelital con el eje y tu posición
-//   abajo a la derecha      progresiva, coordenadas, fecha, usuario y obra
+// Cámara de obra: vista en vivo y foto con un sello impreso en la imagen, con la misma distribución
+// que la plantilla de Timestamp que usa la supervisión, pero con la progresiva del proyecto:
+//   arriba a la izquierda   brújula: el dial gira y la aguja marca hacia dónde apunta la cámara
+//   arriba a la derecha     logo del supervisor sobre un recuadro blanco, pegado a la esquina
+//   abajo a la izquierda    minimapa satelital con el eje y tu posición, pegado a la esquina
+//   abajo a la derecha      progresiva, actividad, fecha y hora, UTM, rumbo, altitud, usuario y obra
 // Si el teléfono no deja abrir la cámara dentro de la app, la "Cámara del teléfono" también
 // sirve: a esa foto se le imprime el mismo sello.
 //
@@ -16,7 +16,7 @@ const CALIDAD_JPEG = .9;
 const RAD = Math.PI / 180;
 
 // Opacidad de cada elemento del sello (0 a 1). El usuario la ajusta en "Sello de las fotos".
-export const ESTILO_BASE = { logo: 1, logoFondo: .82, brujula: 1, brujulaFondo: .5, mapa: 1, texto: .58 };
+export const ESTILO_BASE = { logo: 1, logoFondo: .82, brujula: 1, brujulaFondo: .35, mapa: .9, texto: .35 };
 
 // Dibuja un elemento en un lienzo aparte y lo pega con la opacidad pedida,
 // para que todo el elemento (no cada trazo por separado) quede translúcido
@@ -34,87 +34,85 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 
 // ================= composición de la foto =================
 
-// Texto abajo a la derecha; la primera línea (progresiva) va resaltada.
+// Texto abajo a la derecha, pegado a la esquina como en Timestamp: blanco, con contorno oscuro y sobre una franja
+// translúcida; la primera línea (la progresiva) más grande y en amarillo, para que se lea primero.
 // "reserva" es el ancho ocupado a la izquierda por el minimapa.
-function dibujarTexto(ctx, w, h, lineas, margen, reserva, fondo = ESTILO_BASE.texto) {
+function dibujarTexto(ctx, w, h, lineas, reserva, fondo = ESTILO_BASE.texto) {
   const m = Math.min(w, h);
-  let fs = Math.max(14, Math.round(m / 30));
+  let fs = Math.max(14, Math.round(m / 36));
   const medir = () => {
-    const fsT = Math.round(fs * 1.3), pad = Math.round(fs * .7);
+    const fsT = Math.round(fs * 1.3), pad = Math.round(fs * .6);
     let ancho = 0;
-    lineas.forEach((l, i) => { ctx.font = `${i ? 600 : 800} ${i ? fs : fsT}px ${FUENTE}`; ancho = Math.max(ancho, ctx.measureText(l).width); });
+    lineas.forEach((l, i) => { ctx.font = `${i ? 700 : 800} ${i ? fs : fsT}px ${FUENTE}`; ancho = Math.max(ancho, ctx.measureText(l).width); });
     return { fsT, pad, ancho };
   };
   let d = medir();
-  const disponible = w - reserva - 2 * margen;
+  const disponible = w - reserva - m * .02;
   if (d.ancho + 2 * d.pad > disponible) { fs = Math.max(12, Math.floor(fs * disponible / (d.ancho + 2 * d.pad))); d = medir(); }
-  const { fsT, pad, ancho } = d, lh = Math.round(fs * 1.35);
-  const alto = fsT * 1.35 + (lineas.length - 1) * lh + pad * 1.4;
+  const { fsT, pad, ancho } = d, lh = Math.round(fs * 1.25);
+  const alto = fsT * 1.25 + (lineas.length - 1) * lh + pad * 1.2;
   const bw = Math.min(disponible, ancho + 2 * pad);
-  const x = w - margen - bw, y = h - margen - alto;
+  const x = w - bw, y = h - alto;
   if (fondo > 0) { ctx.fillStyle = `rgba(0,0,0,${fondo})`; ctx.fillRect(x, y, bw, alto); }
-  ctx.textBaseline = 'top'; ctx.textAlign = 'right';
-  let yy = y + pad * .7;
+  ctx.textBaseline = 'top'; ctx.textAlign = 'right'; ctx.lineJoin = 'round';
+  let yy = y + pad * .6;
   lineas.forEach((l, i) => {
-    ctx.font = `${i ? 600 : 800} ${i ? fs : fsT}px ${FUENTE}`;
-    ctx.fillStyle = i ? '#ffffff' : '#ffb300';
-    ctx.fillText(l, x + bw - pad, yy, bw - 2 * pad);
-    yy += i ? lh : fsT * 1.35;
+    ctx.font = `${i ? 700 : 800} ${i ? fs : fsT}px ${FUENTE}`;
+    ctx.lineWidth = Math.max(2, fs * .14); ctx.strokeStyle = 'rgba(0,0,0,.6)';
+    ctx.strokeText(l, w - pad, yy, bw - 2 * pad);
+    ctx.fillStyle = i ? '#ffffff' : '#ffd54f';
+    ctx.fillText(l, w - pad, yy, bw - 2 * pad);
+    yy += i ? lh : fsT * 1.25;
   });
   ctx.textAlign = 'left';
 }
 
-function rectRedondo(ctx, x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
-}
-
-// Logo arriba a la izquierda, sobre un recuadro blanco (fondo 0 = sin recuadro)
-async function dibujarLogo(ctx, logo, margen, m, op, fondo) {
-  const alto = m * .17, pad = alto * .1;
+// Logo arriba a la derecha, sobre un recuadro blanco pegado a la esquina (fondo 0 = sin recuadro)
+async function dibujarLogo(ctx, logo, w, m, op, fondo) {
+  const alto = m * .19, pad = alto * .1;
   const lw = logo.naturalWidth || logo.width, lh = logo.naturalHeight || logo.height;
   if (!lw || !lh) return;
   let dh = alto, dw = lw / lh * dh;
   if (dw > m * .45) { dw = m * .45; dh = lh / lw * dw; }
-  await capa(ctx, margen, margen, dw + 2 * pad, dh + 2 * pad, op, (c) => {
-    if (fondo > 0) {
-      c.fillStyle = `rgba(255,255,255,${fondo})`;
-      rectRedondo(c, 0, 0, dw + 2 * pad, dh + 2 * pad, pad);
-      c.fill();
-    }
+  const bw = dw + 2 * pad, bh = dh + 2 * pad;
+  await capa(ctx, w - bw, 0, bw, bh, op, (c) => {
+    if (fondo > 0) { c.fillStyle = `rgba(255,255,255,${fondo})`; c.fillRect(0, 0, bw, bh); }
     c.drawImage(logo, pad, pad, dw, dh);
   });
 }
 
-// Brújula: dial con N (rojo), E, S, O y una aguja que apunta hacia donde mira la cámara
+// Brújula como la de Timestamp: la aguja queda fija hacia arriba (hacia donde mira la cámara) y el dial con
+// N, E, S y O gira; el aro es gris oscuro con borde claro y el centro translúcido
 export function dibujarBrujula(ctx, cx, cy, r, rumbo, fondo = ESTILO_BASE.brujulaFondo) {
   ctx.save();
   ctx.translate(cx, cy);
+  // centro translúcido y aro
+  ctx.beginPath(); ctx.arc(0, 0, r * .76, 0, 2 * Math.PI);
+  if (fondo > 0) { ctx.fillStyle = `rgba(255,255,255,${fondo})`; ctx.fill(); }
+  ctx.beginPath(); ctx.arc(0, 0, r * .88, 0, 2 * Math.PI);
+  ctx.lineWidth = r * .24; ctx.strokeStyle = 'rgba(70,70,70,.85)'; ctx.stroke();
   ctx.beginPath(); ctx.arc(0, 0, r, 0, 2 * Math.PI);
-  if (fondo > 0) { ctx.fillStyle = `rgba(0,0,0,${fondo})`; ctx.fill(); }
-  ctx.lineWidth = r * .07; ctx.strokeStyle = '#fff'; ctx.stroke();
-  ctx.lineCap = 'round';
-  for (let i = 0; i < 16; i++) {
-    const a = i * 22.5 * RAD, largo = i % 4 === 0 ? .2 : i % 2 === 0 ? .13 : .07;
-    ctx.beginPath();
-    ctx.moveTo(Math.sin(a) * r * .88, -Math.cos(a) * r * .88);
-    ctx.lineTo(Math.sin(a) * r * (.88 - largo), -Math.cos(a) * r * (.88 - largo));
-    ctx.lineWidth = r * (i % 4 === 0 ? .05 : .03); ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.stroke();
-  }
-  ctx.font = `800 ${Math.round(r * .3)}px ${FUENTE}`;
+  ctx.lineWidth = r * .03; ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.stroke();
+  ctx.beginPath(); ctx.arc(0, 0, r * .76, 0, 2 * Math.PI);
+  ctx.lineWidth = r * .025; ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.stroke();
+  // dial: gira al revés del rumbo para que la aguja (fija) marque el rumbo
+  ctx.save();
+  ctx.rotate(-rumbo * RAD);
+  ctx.font = `800 ${Math.round(r * .21)}px ${FUENTE}`;
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   [['N', 0, '#ff5252'], ['E', 90, '#fff'], ['S', 180, '#fff'], ['O', 270, '#fff']].forEach(([t, a, c]) => {
-    ctx.fillStyle = c; ctx.fillText(t, Math.sin(a * RAD) * r * .56, -Math.cos(a * RAD) * r * .56);
+    ctx.save(); ctx.rotate(a * RAD); ctx.translate(0, -r * .88);
+    ctx.fillStyle = c; ctx.fillText(t, 0, 0);
+    ctx.restore();
   });
-  // aguja
-  ctx.rotate(rumbo * RAD);
-  ctx.beginPath(); ctx.moveTo(0, -r * .8); ctx.lineTo(r * .14, 0); ctx.lineTo(-r * .14, 0); ctx.closePath();
-  ctx.fillStyle = '#ffb300'; ctx.fill();
-  ctx.lineWidth = r * .025; ctx.strokeStyle = '#000'; ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(0, r * .45); ctx.lineTo(r * .11, 0); ctx.lineTo(-r * .11, 0); ctx.closePath();
-  ctx.fillStyle = '#fff'; ctx.fill(); ctx.stroke();
-  ctx.beginPath(); ctx.arc(0, 0, r * .08, 0, 2 * Math.PI); ctx.fillStyle = '#000'; ctx.fill();
+  ctx.restore();
+  // aguja fija, larga y delgada (celeste arriba, azul abajo)
+  ctx.beginPath(); ctx.moveTo(0, -r * .72); ctx.lineTo(r * .08, 0); ctx.lineTo(-r * .08, 0); ctx.closePath();
+  ctx.fillStyle = '#29b6f6'; ctx.fill();
+  ctx.beginPath(); ctx.moveTo(0, r * .5); ctx.lineTo(r * .08, 0); ctx.lineTo(-r * .08, 0); ctx.closePath();
+  ctx.fillStyle = '#0d47a1'; ctx.fill();
+  ctx.lineWidth = r * .015; ctx.strokeStyle = 'rgba(255,255,255,.9)';
+  ctx.beginPath(); ctx.moveTo(0, -r * .72); ctx.lineTo(r * .08, 0); ctx.lineTo(0, r * .5); ctx.lineTo(-r * .08, 0); ctx.closePath(); ctx.stroke();
   ctx.restore();
   ctx.textAlign = 'left';
 }
@@ -155,7 +153,7 @@ async function dibujarMinimapa(ctx, x0, y0, tam, { lat, lon, eje, rumbo }) {
   const espera = new Promise((r) => setTimeout(() => r(null), 2500));
   const imgs = await Promise.all(lista.map(([x, y]) => Promise.race([tesela(z, x, y), espera])));
   ctx.save();
-  rectRedondo(ctx, x0, y0, tam, tam, tam * .05);
+  ctx.beginPath(); ctx.rect(x0, y0, tam, tam); // recuadro recto, pegado a la esquina como en Timestamp
   ctx.clip();
   ctx.fillStyle = '#5b6b5a'; ctx.fillRect(x0, y0, tam, tam); // sin señal: fondo liso, el eje se dibuja igual
   lista.forEach(([tx, ty], i) => { if (imgs[i]) ctx.drawImage(imgs[i], x0 + (tx * 256 - izq) * t, y0 + (ty * 256 - arr) * t, 256 * t + .5, 256 * t + .5); });
@@ -190,27 +188,25 @@ async function dibujarMinimapa(ctx, x0, y0, tam, { lat, lon, eje, rumbo }) {
   ctx.font = `600 ${Math.round(11 * s)}px ${FUENTE}`; ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
   ctx.fillStyle = 'rgba(255,255,255,.8)'; ctx.fillText('© Esri', x0 + 6 * s, y0 + tam - 4 * s);
   ctx.restore();
-  ctx.lineWidth = Math.max(2, 3 * s); ctx.strokeStyle = '#fff';
-  rectRedondo(ctx, x0, y0, tam, tam, tam * .05); ctx.stroke();
 }
 
-// Imprime sobre la foto ya girada: logo, brújula, minimapa y texto, cada uno con su opacidad
+// Imprime sobre la foto ya girada: brújula, logo, minimapa y texto, cada uno con su opacidad
 export async function componer(c, { lineas, logo = null, mapa = null, rumbo = null, estilo = null }) {
   const e = { ...ESTILO_BASE, ...estilo };
   const ctx = c.getContext('2d'), w = c.width, h = c.height, m = Math.min(w, h);
-  const margen = Math.round(m * .025);
-  if (logo) await dibujarLogo(ctx, logo, margen, m, e.logo, e.logoFondo);
+  const margen = Math.round(m * .012);
+  if (logo) await dibujarLogo(ctx, logo, w, m, e.logo, e.logoFondo);
   if (rumbo != null) {
-    const r = m * .085, lado = Math.ceil(2 * r + 4);
-    await capa(ctx, w - margen - lado, margen, lado, lado, e.brujula, (b) => dibujarBrujula(b, lado / 2, lado / 2, r, rumbo, e.brujulaFondo));
+    const r = m * .1, lado = Math.ceil(2 * r + 4);
+    await capa(ctx, margen, margen, lado, lado, e.brujula, (b) => dibujarBrujula(b, lado / 2, lado / 2, r, rumbo, e.brujulaFondo));
   }
   let reserva = 0;
   if (mapa) {
-    const tam = Math.round(m * .3);
-    await capa(ctx, margen, h - margen - tam, tam, tam, e.mapa, (b) => dibujarMinimapa(b, 0, 0, tam, { ...mapa, rumbo }));
-    reserva = tam + margen;
+    const tam = Math.round(m * .32);
+    await capa(ctx, 0, h - tam, tam, tam, e.mapa, (b) => dibujarMinimapa(b, 0, 0, tam, { ...mapa, rumbo }));
+    reserva = tam;
   }
-  dibujarTexto(ctx, w, h, lineas, margen, reserva, e.texto);
+  dibujarTexto(ctx, w, h, lineas, reserva, e.texto);
   return c;
 }
 
@@ -338,7 +334,7 @@ export async function sellarArchivo(file, sello) {
 }
 
 // ================= pantalla de cámara =================
-// lineas(): texto del sello en ese momento; contexto(): {lat, lon, eje} o null si no hay GPS;
+// lineas(rumbo): texto del sello en ese momento (rumbo de la cámara o null); contexto(): {lat, lon, eje} o null si no hay GPS;
 // opciones: {logo, mapa, brujula}; alFoto({datos, mini, rumbo}) por cada foto.
 export function abrirCamara({ lineas, contexto, opciones = {}, alFoto, alCerrar }) {
   // iPhone pide permiso para el sensor de orientación y la brújula; debe pedirse dentro del
@@ -411,7 +407,7 @@ export function abrirCamara({ lineas, contexto, opciones = {}, alFoto, alCerrar 
 
   // ---- vista previa: texto del sello y brújula ----
   const pintarSello = () => {
-    cont.querySelector('.cam-sello').innerHTML = lineas().map((l, i) => `<div${i ? '' : ' class="t"'}>${esc(l)}</div>`).join('');
+    cont.querySelector('.cam-sello').innerHTML = lineas(rumboFoto()).map((l, i) => `<div${i ? '' : ' class="t"'}>${esc(l)}</div>`).join('');
   };
   const lienzoB = cont.querySelector('.cam-brujula');
   const pintarBrujula = () => {
@@ -434,7 +430,8 @@ export function abrirCamara({ lineas, contexto, opciones = {}, alFoto, alCerrar 
   };
   const datosSello = () => {
     const c = contexto();
-    return { lineas: lineas(), logo: opciones.logo || null, mapa: opciones.mapa === false ? null : c, rumbo: rumboFoto(), estilo: opciones.estilo };
+    const r = rumboFoto();
+    return { lineas: lineas(r), logo: opciones.logo || null, mapa: opciones.mapa === false ? null : c, rumbo: r, estilo: opciones.estilo };
   };
   const cerrar = () => {
     clearInterval(timer); clearInterval(timerB);

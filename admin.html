@@ -48,7 +48,7 @@
   </div>
 
   <div class="tarjeta">
-    <h2>3. Elementos, puntos, sección típica y partidas</h2>
+    <h2>3. Elementos, puntos y sección típica</h2>
     <p class="ayuda">Lo habitual es editar la hoja <b>ELEMENTOS</b> directamente en Google Sheets: cambia una progresiva o agrega una fila, y la app del equipo se actualiza sola. Usa esta carga solo para reemplazar la tabla completa desde un CSV.</p>
     <p class="ayuda">Columnas de ELEMENTOS: CODIGO, TIPO, PROG_INI, PROG_FIN, LADO (LI/LD), DESCRIPCION, ESTADO, OBS. Columnas de BM: CODIGO, E, N, PROG, DIST_EJE.</p>
     <p class="ayuda">PUNTOS (red de control): CODIGO, CODIGO_ANTERIOR, TIPO (GEODESICO/BM/PC/OTRO), ORDEN, E, N, COTA, ESTADO (VIGENTE/OBSERVADO/REEMPLAZADO/ANULADO), FUENTE, FECHA, OBS.
@@ -62,15 +62,15 @@
       <label class="btn crece" style="display:flex;align-items:center;justify-content:center">CSV de SECCIÓN TÍPICA<input id="f-sec" type="file" accept=".csv" hidden></label>
       <label class="btn crece" style="display:flex;align-items:center;justify-content:center">CSV de BM (antiguo)<input id="f-bm" type="file" accept=".csv" hidden></label>
     </div>
-    <p class="ayuda" style="margin-top:12px"><b>PARTIDAS</b> (presupuesto del contrato, para los metrados ejecutados): ITEM, DESCRIPCION, UND, METRADO_CONTRATO, PU, NIVEL (TITULO/PARTIDA), HERRAMIENTA, CRITERIO, CALCULO, OBS.
-      Se prepara con <b>01_scripts\armar_partidas.py</b>. El precio unitario queda solo en la hoja: la app del equipo no lo recibe. Reemplazar las partidas no borra los metrados registrados.</p>
-    <label class="btn" style="display:flex;align-items:center;justify-content:center">CSV de PARTIDAS<input id="f-part" type="file" accept=".csv" hidden></label>
+    <p class="ayuda" style="margin-top:12px"><b>CURVAS</b> (curvas horizontales del eje: PC, PI, PT, radio, deflexión, tangente…): se prepara con <b>01_scripts\armar_curvas.py</b> desde el DXF del plano clave (02_datos\CURVAS.csv). Si cambia el eje por el replanteo, se vuelve a preparar y cargar.
+      Las actividades del sello de las fotos se editan a mano en la hoja <b>ACTIVIDADES</b>.</p>
+    <label class="btn" style="display:flex;align-items:center;justify-content:center">CSV de CURVAS<input id="f-cur" type="file" accept=".csv" hidden></label>
     <div id="r-tab" class="res"></div>
   </div>
 
   <div class="tarjeta">
     <h2>4. Logo para las fotos</h2>
-    <p class="ayuda">Se imprime arriba a la izquierda en las fotos de todo el equipo. Es propio de este proyecto: en otra obra o empresa se carga otro. Mejor en <b>PNG con fondo transparente</b>.</p>
+    <p class="ayuda">Se imprime arriba a la derecha en las fotos de todo el equipo (como en la plantilla de Timestamp). Es propio de este proyecto: en otra obra o empresa se carga otro. Mejor en <b>PNG con fondo transparente</b>.</p>
     <div class="fila" style="align-items:flex-start">
       <div id="logo-actual" class="caja" style="min-width:140px;min-height:90px;display:flex;align-items:center;justify-content:center"><span class="ayuda">Sin logo</span></div>
       <div class="crece">
@@ -99,32 +99,7 @@
   </div>
 
   <div class="tarjeta">
-    <h2>7. Datos del contrato (valorizaciones)</h2>
-    <p class="ayuda">Con estos datos y los precios unitarios de la hoja PARTIDAS la app calcula las valorizaciones. Solo los ven Acceso total y el administrador. Los porcentajes van en % (13.30, no 0.133).</p>
-    <div class="fila" style="align-items:flex-end">
-      <div class="crece"><label class="campo" for="c-monto">Monto del contrato con IGV (S/)</label><input id="c-monto" type="text" inputmode="decimal"></div>
-      <div class="crece"><label class="campo" for="c-igv">IGV (%)</label><input id="c-igv" type="text" inputmode="decimal"></div>
-    </div>
-    <div class="fila" style="align-items:flex-end">
-      <div class="crece"><label class="campo" for="c-gg">Gastos generales (% del costo directo)</label><input id="c-gg" type="text" inputmode="decimal"></div>
-      <div class="crece"><label class="campo" for="c-ut">Utilidad (% del costo directo)</label><input id="c-ut" type="text" inputmode="decimal"></div>
-    </div>
-    <div class="fila" style="align-items:flex-end">
-      <div class="crece"><label class="campo" for="c-ad">Adelanto directo entregado, con IGV (S/)</label><input id="c-ad" type="text" inputmode="decimal"></div>
-      <div class="crece"><label class="campo" for="c-am">Adelantos para materiales entregados, con IGV (S/)</label><input id="c-am" type="text" inputmode="decimal"></div>
-    </div>
-    <div class="fila" style="align-items:flex-end">
-      <div class="crece"><label class="campo" for="c-ret">Retención de garantía de fiel cumplimiento (% de cada pago)</label><input id="c-ret" type="text" inputmode="decimal"></div>
-      <div class="crece"><label class="campo" for="c-ini">Inicio del plazo</label><input id="c-ini" type="date"></div>
-      <div class="crece"><label class="campo" for="c-plazo">Plazo (días calendario)</label><input id="c-plazo" type="text" inputmode="numeric"></div>
-    </div>
-    <p class="ayuda">Si la Entidad entrega otro adelanto, actualiza el monto entregado (el acumulado): la amortización de las siguientes valorizaciones se ajusta sola.</p>
-    <button class="btn primario" id="c-guardar" style="margin-top:10px">Guardar datos del contrato</button>
-    <div id="r-con-c" class="res"></div>
-  </div>
-
-  <div class="tarjeta">
-    <h2>8. Respaldo</h2>
+    <h2>7. Respaldo</h2>
     <p class="ayuda">Descarga el proyecto como archivo .json. La app puede abrirlo sin conexión a la hoja (por ejemplo, para otra persona o como respaldo).</p>
     <button class="btn" id="respaldo">Descargar archivo del proyecto</button>
     <div id="r-resp" class="res"></div>
@@ -158,11 +133,10 @@ const get = (a) => srv.llamar(a);
     const yo = await srv.yo();
     if (yo.rol !== 'admin') return res('#r-con', 'Tu cuenta no es la del administrador del proyecto.');
     const d = await get('proyecto');
-    res('#r-con', `Conectado a «${d.config.NOMBRE}» como ${yo.correo}: eje de ${d.eje.length} vértices, ${d.elementos.length} elementos, ${d.bm.length} BM, ${(d.partidas || []).filter((x) => x.nivel !== 'TITULO').length} partidas.`, true);
+    res('#r-con', `Conectado a «${d.config.NOMBRE}» como ${yo.correo}: eje de ${d.eje.length} vértices, ${d.elementos.length} elementos, ${d.bm.length} BM, ${(d.curvas || []).length} curvas.`, true);
     verLogo(d.logo);
     verLaminas(d.laminas || []);
     verSecciones(d.secciones || []);
-    verContrato(d.contrato || {});
     document.querySelectorAll('.tarjeta').forEach((t) => { t.style.display = ''; });
   } catch (e) { res('#r-con', 'No se pudo conectar: ' + e.message + (e.codigo === 'SESION' ? ' (vuelve a iniciar sesión en la app)' : '')); }
 })();
@@ -229,23 +203,7 @@ $('#f-elem').onchange = subirCSV('ELEMENTOS');
 $('#f-bm').onchange = subirCSV('BM');
 $('#f-pts').onchange = subirCSV('PUNTOS');
 $('#f-sec').onchange = subirCSV('SECCION_TIPICA');
-$('#f-part').onchange = subirCSV('PARTIDAS');
-
-// ---- datos del contrato para las valorizaciones ----
-const CAMPOS_CONTRATO = { montoContrato: '#c-monto', igv: '#c-igv', gg: '#c-gg', utilidad: '#c-ut', adelantoDirecto: '#c-ad', adelantoMateriales: '#c-am', retencion: '#c-ret', inicio: '#c-ini', plazo: '#c-plazo' };
-function verContrato(c) {
-  for (const [k, sel] of Object.entries(CAMPOS_CONTRATO)) $(sel).value = c[k] ?? '';
-}
-$('#c-guardar').onclick = async () => {
-  const contrato = {};
-  for (const [k, sel] of Object.entries(CAMPOS_CONTRATO)) contrato[k] = k === 'inicio' ? $(sel).value : $(sel).value.trim().replace(/\s/g, '').replace(/,(?=\d{3}(\D|$))/g, '');
-  res('#r-con-c', 'Guardando…', true);
-  try {
-    const r = await post({ a: 'contrato_guardar', contrato });
-    verContrato(r.contrato);
-    res('#r-con-c', 'Datos del contrato guardados. El equipo los verá al actualizar la app.', true);
-  } catch (e) { res('#r-con-c', 'Error: ' + e.message); }
-};
+$('#f-cur').onchange = subirCSV('CURVAS');
 
 // ---- logo: se reduce a 600 px como máximo (PNG conserva la transparencia) ----
 function verLogo(src) {
