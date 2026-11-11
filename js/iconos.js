@@ -43,10 +43,29 @@ export function svgTipo(tipo, tam = 20, trazo = '#fff') {
 
 // Icono en el mapa (Leaflet)
 // clase: '' | 'anulado' (gris y transparente) | 'pendiente' (cambio aún no enviado al servidor)
-export function iconoElemento(tipo, color, clase = '') {
+// Distintivos del elemento: la situación respecto del expediente (cuadrado arriba a la derecha) y el seguimiento de la
+// supervisión (círculo abajo a la derecha). «SIN CAMBIO» y «PENDIENTE» no llevan distintivo.
+export const SITUACION = {
+  REUBICADO: { color: '#e600e6', simbolo: '', nombre: 'Reubicado' },
+  ANULADO: { color: '#d50000', simbolo: '✕', nombre: 'Eliminado (anulado)' },
+  CAMBIADO: { color: '#5e35b1', simbolo: '', nombre: 'Cambió de elemento (tipo o diámetro)' },
+  NUEVO: { color: '#2e7d32', simbolo: '+', nombre: 'Nuevo (no está en el expediente)' },
+  'SIN CAMBIO': { color: '#9e9e9e', simbolo: '', nombre: 'Sin cambio respecto del expediente' },
+};
+export const SEGUIMIENTO = {
+  PENDIENTE: { color: '#9e9e9e', simbolo: '', nombre: 'Pendiente' },
+  'EN PROCESO': { color: '#f9a825', simbolo: '…', nombre: 'En proceso' },
+  OBSERVADO: { color: '#ef6c00', simbolo: '!', nombre: 'Observado' },
+  SUBSANADO: { color: '#0288d1', simbolo: '✓', nombre: 'Subsanado' },
+  CONFORME: { color: '#1b5e20', simbolo: '✓', nombre: 'Conforme' },
+};
+export const distintivo = (d, forma = 'sit') => `<span class="dist ${forma}" style="background:${d.color}">${d.simbolo}</span>`;
+
+export function iconoElemento(tipo, color, clase = '', sit = null, seg = null) {
+  const marcas = (sit && sit !== 'SIN CAMBIO' ? distintivo(SITUACION[sit], 'sit') : '') + (seg && seg !== 'PENDIENTE' ? distintivo(SEGUIMIENTO[seg], 'seg') : '');
   return L.divIcon({
     className: 'mk-elem' + (clase ? ' ' + clase : ''),
-    html: `<div class="ie" style="background:${color}">${svgTipo(tipo, 20, trazoPara(color))}</div>`,
+    html: `<div class="ie" style="background:${color}">${svgTipo(tipo, 20, trazoPara(color))}</div>${marcas}`,
     iconSize: [32, 32], iconAnchor: [16, 16], popupAnchor: [0, -16],
   });
 }

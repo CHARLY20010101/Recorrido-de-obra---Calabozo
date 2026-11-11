@@ -35,12 +35,16 @@
   <div class="tarjeta">
     <h2>2. Eje de la vía</h2>
     <p class="ayuda">Sube el eje en <b>DXF</b> (una polilínea; en AutoCAD/Civil 3D: guardar como DXF) o en <b>CSV</b> con columnas E, N (y PROG si la tienes). Reemplaza el eje actual; la hoja guarda una copia del anterior.</p>
+    <p class="ayuda"><b>Eje con replanteo</b> (<b>02_datos\eje_vigente\EJE_VIGENTE.csv</b>, de 01_scripts\armar_eje_vigente.py): trae además PROG_EXP y ORIGEN y la ecuación de progresiva del empalme. Los elementos y las observaciones no cambian: guardan la progresiva del expediente y la app los ubica sobre el eje vigente. Cuando llegue otro tramo del replanteo, se vuelve a armar y a subir.</p>
     <input id="f-eje" type="file" accept=".dxf,.csv,.txt">
+    <label class="btn" style="display:flex;align-items:center;justify-content:center;margin-top:8px">Eje del expediente, de referencia (EJE_EXPEDIENTE.csv)<input id="f-ejex" type="file" accept=".csv" hidden></label>
     <div id="eje-lista"></div>
     <div id="eje-op" class="oculto">
-      <label class="campo" for="eje-ini">Progresiva del inicio de la polilínea</label>
-      <input id="eje-ini" type="text" value="0+000">
-      <label style="display:block;margin-top:8px"><input type="checkbox" id="eje-inv"> Invertir sentido (la polilínea está dibujada desde el final)</label>
+      <div id="eje-ajuste">
+        <label class="campo" for="eje-ini">Progresiva del inicio de la polilínea</label>
+        <input id="eje-ini" type="text" value="0+000">
+        <label style="display:block;margin-top:8px"><input type="checkbox" id="eje-inv"> Invertir sentido (la polilínea está dibujada desde el final)</label>
+      </div>
       <div id="eje-res" class="caja" style="margin-top:10px"></div>
       <button class="btn primario" id="eje-subir" style="margin-top:10px">Subir eje (reemplaza el actual)</button>
     </div>
@@ -175,13 +179,28 @@ $('#f-eje').onchange = async (e) => {
     $('#eje-lista').querySelectorAll('input[name=pl]').forEach((r) => r.onchange = () => {
       elegida = polis[+r.value];
       $('#eje-lista').querySelectorAll('tr').forEach((t) => t.classList.toggle('sel', t.dataset.i === r.value));
-      $('#eje-op').classList.remove('oculto'); calcular();
+      $('#eje-op').classList.remove('oculto'); $('#eje-ajuste').classList.remove('oculto'); calcular();
     });
     res('#r-eje', '', true);
   } else {
     const filas = leerCSV(txt);
     if (!filas.length || !('E' in filas[0]) || !('N' in filas[0])) return res('#r-eje', 'El CSV debe tener columnas E y N.');
     const n = (x) => +String(x).replace(',', '.');
+    // eje con replanteo: se sube tal cual (la progresiva vigente con su ecuación y la del expediente en cada punto)
+    if ('PROG_EXP' in filas[0]) {
+      ejeFinal = filas.map((r) => [n(r.E), n(r.N), n(r.PROG), r.PROG_EXP === '' ? '' : n(r.PROG_EXP), r.ORIGEN || '']);
+      if (ejeFinal.some((r) => r.slice(0, 3).some(isNaN))) { ejeFinal = null; return res('#r-eje', 'Hay filas sin E, N o PROG.'); }
+      const ec = ejeFinal.filter((r, i) => i && r[0] === ejeFinal[i - 1][0] && r[1] === ejeFinal[i - 1][1] && r[2] !== ejeFinal[i - 1][2]);
+      const rep = ejeFinal.filter((r) => r[4] === 'REPLANTEO');
+      elegida = null;
+      $('#eje-op').classList.remove('oculto'); $('#eje-ajuste').classList.add('oculto');
+      $('#eje-res').innerHTML = `<b>Eje con replanteo</b> · ${ejeFinal.length} puntos<br>
+        Replanteo: ${rep.length ? `${fmtProg(rep[0][2], 3)} a ${fmtProg(rep.at(-1)[2], 3)}` : 'ninguno'}<br>
+        ${ec.map((r) => `Ecuación de progresiva: <b>${fmtProg(ejeFinal[ejeFinal.indexOf(r) - 1][2], 3)} = ${fmtProg(r[2], 3)}</b><br>`).join('')}
+        Final ${fmtProg(ejeFinal.at(-1)[2], 3)}`;
+      return res('#r-eje', '', true);
+    }
+    $('#eje-ajuste').classList.remove('oculto');
     const conProg = filas[0].PROG !== undefined && filas[0].PROG !== '';
     // con columna PROG se respeta la progresiva del archivo (p.ej. la de Civil 3D)
     const pts = filas.map((r) => conProg ? [n(r.E), n(r.N), n(r.PROG) - n(filas[0].PROG)] : [n(r.E), n(r.N)]);
@@ -195,7 +214,10 @@ $('#eje-ini').oninput = calcular;
 $('#eje-inv').onchange = calcular;
 $('#eje-subir').onclick = async () => {
   if (!ejeFinal) return;
-  if (!confirm(`¿Reemplazar el eje del proyecto por este (${ejeFinal.length} puntos, final ${fmtProg(ejeFinal[ejeFinal.length - 1][2])})?\nLos elementos se ubicarán sobre el nuevo eje según su progresiva.`)) return;
+  const conExp = ejeFinal[0].length > 3;
+  if (!confirm(`¿Reemplazar el eje del proyecto por este (${ejeFinal.length} puntos, final ${fmtProg(ejeFinal[ejeFinal.length - 1][2])})?\n` +
+    (conExp ? 'Los elementos y las observaciones conservan su progresiva del expediente; la app los ubica sobre el nuevo eje.'
+      : 'Los elementos se ubicarán sobre el nuevo eje según su progresiva.'))) return;
   res('#r-eje', 'Subiendo…', true);
   try { const r = await post({ a: 'cargar_tabla', hoja: 'EJE', filas: ejeFinal }); res('#r-eje', `Listo: ${r.filas} puntos cargados. El equipo verá el nuevo eje al actualizar.`, true); }
   catch (e) { res('#r-eje', 'Error: ' + e.message); }
@@ -210,6 +232,16 @@ const subirCSV = (hoja) => async (e) => {
   try { const r = await post({ a: 'cargar_tabla', hoja, filas }); res('#r-tab', `${hoja}: ${r.filas} filas cargadas.`, true); }
   catch (er) { res('#r-tab', 'Error: ' + er.message); }
   e.target.value = '';
+};
+$('#f-ejex').onchange = async (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  e.target.value = '';
+  const filas = leerCSV(await f.text());
+  if (!filas.length || !('E' in filas[0]) || !('PROG' in filas[0])) return res('#r-eje', 'El CSV del eje del expediente debe tener columnas E, N y PROG.');
+  if (!confirm(`¿Cargar «${f.name}» (${filas.length} puntos) como eje del expediente de referencia? Solo se ve en el mapa, a rayas; se puede apagar.`)) return;
+  res('#r-eje', 'Subiendo…', true);
+  try { const r = await post({ a: 'cargar_tabla', hoja: 'EJE_EXPEDIENTE', filas }); res('#r-eje', `Eje del expediente de referencia: ${r.filas} puntos cargados.`, true); }
+  catch (er) { res('#r-eje', 'Error: ' + er.message); }
 };
 $('#f-elem').onchange = subirCSV('ELEMENTOS');
 $('#f-bm').onchange = subirCSV('BM');

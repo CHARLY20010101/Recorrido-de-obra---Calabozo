@@ -73,21 +73,82 @@ export function fmtLadoProg(off) {
   return `${off < 0 ? 'LI' : 'LD'} ${d < 10 ? d.toFixed(1) : Math.round(d)} m`;
 }
 
+// y en x por tramos rectos; xs creciente (puede repetir valores: se toma el primero); fuera, se prolonga
+function interpolar(xs, ys, v) {
+  const n = xs.length;
+  if (n < 2) return n ? ys[0] + (v - xs[0]) : v;
+  if (v <= xs[0]) return ys[0] + (v - xs[0]);
+  if (v >= xs[n - 1]) return ys[n - 1] + (v - xs[n - 1]);
+  let lo = 0, hi = n - 1;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (xs[m] < v) lo = m; else hi = m; }
+  const d = xs[hi] - xs[lo];
+  return d > 0 ? ys[lo] + (ys[hi] - ys[lo]) * (v - xs[lo]) / d : ys[lo];
+}
+
 // Eje como polilínea con progresiva acumulada en cada vértice.
+// El eje trabaja con una medida continua (this.p, siempre creciente). Con el replanteo, la progresiva que se
+// muestra puede tener una ecuación en el empalme (dos filas en el mismo punto: la progresiva de «atrás» y la de
+// «adelante»): mostrar() y medida() pasan de una a otra. PROG_EXP (4.ª columna) es la progresiva del expediente en
+// cada punto: única en toda la vía, con ella se guardan los elementos y se buscan las secciones del expediente.
 export class Eje {
   constructor(filas, zona, sur) {
-    // filas: [[E, N, PROG], ...]; si falta PROG se calcula por distancia
+    // filas: [[E, N, PROG, PROG_EXP], ...]; si falta PROG se calcula por distancia; si falta PROG_EXP, = PROG
     this.zona = zona; this.sur = sur;
-    const n = filas.length;
-    this.x = new Float64Array(n); this.y = new Float64Array(n); this.p = new Float64Array(n);
-    let acc = filas[0][2] != null && filas[0][2] !== '' ? +filas[0][2] : 0;
-    for (let i = 0; i < n; i++) {
-      this.x[i] = +filas[i][0]; this.y[i] = +filas[i][1];
-      if (i > 0) acc += Math.hypot(this.x[i] - this.x[i - 1], this.y[i] - this.y[i - 1]);
-      const pr = filas[i][2];
-      this.p[i] = pr != null && pr !== '' ? +pr : acc;
+    const x = [], y = [], p = [], pe = [];
+    this.ecuaciones = []; // { m: medida del empalme, atras, adelante }
+    let acc = filas[0][2] != null && filas[0][2] !== '' ? +filas[0][2] : 0, salto = 0, previa = null;
+    for (let i = 0; i < filas.length; i++) {
+      const X = +filas[i][0], Y = +filas[i][1];
+      if (i > 0) acc += Math.hypot(X - x.at(-1), Y - y.at(-1));
+      const pr = filas[i][2] != null && filas[i][2] !== '' ? +filas[i][2] : acc;
+      const px = filas[i][3] != null && filas[i][3] !== '' ? +filas[i][3] : null;
+      if (previa != null && i > 0 && X === x.at(-1) && Y === y.at(-1) && Math.abs(pr - previa) > 1e-6) {
+        // ecuación de progresiva: el mismo punto con otra progresiva; la medida sigue sin saltar
+        this.ecuaciones.push({ m: p.at(-1), atras: previa, adelante: pr });
+        salto += previa - pr; previa = pr;
+        if (px != null) pe[pe.length - 1] = px;
+        continue;
+      }
+      x.push(X); y.push(Y); p.push(pr + salto); pe.push(px ?? pr); previa = pr;
     }
-    this.inicio = this.p[0]; this.fin = this.p[n - 1];
+    this.x = Float64Array.from(x); this.y = Float64Array.from(y); this.p = Float64Array.from(p); this.pe = Float64Array.from(pe);
+    this.inicio = this.p[0]; this.fin = this.p[this.p.length - 1];
+    // hay replanteo si en algún punto la progresiva vigente no es la del expediente
+    this.conReplanteo = this.ecuaciones.length > 0 || this.p.some((v, i) => Math.abs(v - this.pe[i]) > 0.01);
+  }
+
+  // Progresiva que se muestra (con la ecuación del empalme) para una medida del eje
+  mostrar(m) {
+    let v = m;
+    for (const q of this.ecuaciones) if (m > q.m + 1e-9) v -= q.atras - q.adelante;
+    return v;
+  }
+
+  // Medida del eje para una progresiva escrita o rotulada; en la zona de la ecuación (la misma progresiva dos
+  // veces) se toma la de atrás, salvo que se pida el tramo de adelante
+  medida(v, adelante = false) {
+    let salto = 0, ini = this.inicio;
+    const tramos = [];
+    for (const q of this.ecuaciones) { tramos.push([ini, q.m, salto]); salto += q.atras - q.adelante; ini = q.m; }
+    tramos.push([ini, this.fin, salto]);
+    const dentro = tramos.filter(([a, b, s]) => v + s >= a - 1e-6 && v + s <= b + 1e-6);
+    const t = dentro.length ? (adelante ? dentro.at(-1) : dentro[0]) : v < this.inicio ? tramos[0] : tramos.at(-1);
+    return v + t[2];
+  }
+
+  // Progresiva del expediente en una medida del eje, y al revés
+  aExp(m) { return interpolar(this.p, this.pe, m); }
+  deExp(v) { return interpolar(this.pe, this.p, v); }
+
+  // Rótulos cada «paso» metros de la progresiva que se muestra: [{ m, valor }]
+  rotulos(paso) {
+    const out = [];
+    let ini = this.inicio, salto = 0;
+    for (const q of [...this.ecuaciones, { m: this.fin, atras: 0, adelante: 0 }]) {
+      for (let v = Math.ceil((ini - salto) / paso - 1e-9) * paso; v + salto <= q.m + 1e-6; v += paso) out.push({ m: v + salto, valor: v });
+      salto += q.atras - q.adelante; ini = q.m;
+    }
+    return out;
   }
 
   latlngs() {

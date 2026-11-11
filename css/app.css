@@ -97,6 +97,9 @@ body.recorrido #mira { display: none; }
 .mk-yo svg { filter: drop-shadow(0 1px 3px rgba(0,0,0,.5)); transition: transform .4s; }
 .mk-bm svg { filter: drop-shadow(0 1px 2px rgba(0,0,0,.6)); }
 .etq-100 { color: #000; font: 600 11px system-ui, sans-serif; text-shadow: 0 0 3px #fff, 0 0 3px #fff; white-space: nowrap; }
+/* ecuación de progresiva en el empalme del replanteo con el expediente */
+.etq-ecuacion { background: #fff8e1; color: #5d4037; border: 1px solid #ff8f00; border-radius: 6px; padding: 2px 6px;
+  font: 600 11px system-ui, sans-serif; white-space: nowrap; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
 /* curvas: PI = rombo blanco con borde oscuro; PC y PT = rótulos pequeños (de muy cerca) */
 .mk-pi { width: 12px; height: 12px; margin: 1px; transform: rotate(45deg); background: #fff; border: 2px solid #111; box-shadow: 0 0 3px rgba(0,0,0,.6); }
 .etq-pi, .etq-curva { position: absolute; white-space: nowrap; font: 700 11px system-ui, sans-serif; color: #111; text-shadow: 0 0 3px #fff, 0 0 3px #fff, 0 0 3px #fff; }
@@ -402,6 +405,25 @@ textarea { min-height: 96px; resize: vertical; }
 .mk-elem.anulado .ie { filter: grayscale(1); opacity: .55; position: relative; }
 .mk-elem.anulado .ie::after { content: ''; position: absolute; left: -3px; right: -3px; top: 50%; border-top: 3px solid #c62828; transform: rotate(-45deg); }
 .mk-elem.pendiente .ie { box-shadow: 0 0 0 3px #ff9800, 0 1px 5px rgba(0,0,0,.55); }
+/* distintivos: situación respecto del expediente (cuadrado arriba) y seguimiento (círculo abajo) */
+.dist { position: absolute; width: 14px; height: 14px; border: 1.5px solid #fff; box-sizing: border-box; color: #fff;
+  font: 700 10px/1 system-ui, sans-serif; display: flex; align-items: center; justify-content: center; box-shadow: 0 1px 3px rgba(0,0,0,.6); pointer-events: none; }
+.dist.sit { border-radius: 3px; }
+.dist.seg { border-radius: 50%; }
+.mk-elem .dist.sit { top: -5px; right: -5px; }
+.mk-elem .dist.seg { bottom: -5px; right: -5px; }
+.dist.linea { position: static; display: inline-flex; vertical-align: -2px; margin-right: 4px; }
+/* lo del expediente (ubicación original, elementos eliminados): gris, más chico */
+.mk-elem.exp .ie { filter: grayscale(1); opacity: .6; transform: scale(.8); }
+.etq-sit { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; }
+/* zonas de trabajo */
+.etq-zona { font: 600 10px system-ui, sans-serif; color: #fff; padding: 1px 5px; border-radius: 4px; white-space: nowrap; text-shadow: 0 1px 2px rgba(0,0,0,.6); }
+.ley-fila { display: flex; align-items: center; gap: 8px; margin: 4px 0; font-size: 14px; }
+.ley-zona { width: 22px; height: 12px; border-radius: 3px; border: 2px solid; opacity: .85; }
+.trans-desliz { width: 100%; margin: 6px 0 2px; accent-color: #0097a7; }
+.desliz-cab { display: flex; justify-content: space-between; align-items: center; font-size: 13px; color: #546e7a; }
+.btn-leyenda { width: 34px; height: 34px; background: #fff; border: 2px solid rgba(0,0,0,.2) !important; border-radius: 6px; font: 700 18px system-ui, sans-serif;
+  color: #0f2a3d; cursor: pointer; padding: 0; }
 .item.anulado .t { text-decoration: line-through; color: #757575; }
 .hist { padding: 10px 2px; border-bottom: 1px solid var(--borde); font-size: 14px; }
 .hist .s { color: var(--suave); font-size: 13px; }
