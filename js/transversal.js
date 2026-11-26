@@ -33,14 +33,11 @@ export function cotaEn(flat, x) {
 }
 
 // principal: {s, fuente}; otras: terrenos de otras fuentes en la misma progresiva, para comparar.
-// recorte: solo la zona de la obra (plataforma, cunetas y taludes) con unos metros de terreno a cada lado,
-// para que en la ficha se lea bien; sin recorte, todo el ancho levantado (para el visor).
-// Dibujo como en el plano de secciones (Civil 3D / AutoCAD): escala real (H = V), líneas finas de grosor fijo en
-// pantalla, grilla con las cotas a los dos lados y las distancias abajo, verticales solo bajo el terreno, el Km
-// arriba, AC y AR, y cotas: terreno (CT) y subrasante (CR) en el eje, rasante en los bordes de la plataforma,
-// anchos a cada lado del eje y bombeo.
-const CAD = { titulo: '#0097a7', grilla: '#cfd6db', marco: '#546e7a', texto: '#37474f', proyecto: '#1565c0', corte: '#e53935',
-  relleno: '#43a047', cota: '#2e7d32', eje: '#b71c1c', ts: '#455a64', base: '#b0bec5', subbase: '#d7ccc8' };
+// recorte: en la ficha, la zona de la obra (al menos ±10 m); sin recorte, ±18 m como el plano (para el visor).
+// Dibujo como el plano de secciones transversales 1.16.6 (v5.3.1): escala real (ESC. H = ESC. V), cuadrícula de 2 m
+// simétrica respecto del eje, cotas a los dos lados y distancias abajo, verticales solo bajo el terreno, el Km
+// arriba, AC y AR arriba a la derecha y CT y CR junto al eje. Los anchos, la rasante y el bombeo van en la tabla de
+// la ficha (datosPlataforma), no sobre el dibujo.
 const fino = (w) => `stroke-width="${w}" vector-effect="non-scaling-stroke"`; // grosor en píxeles, no crece con el zoom
 const f2 = (v) => v.toFixed(2);
 
@@ -152,161 +149,130 @@ export function ajustarCuneta(s, { ancho = 0.75, prof = 0.30, forro = 0.10, inte
   return { ...s, sr: plano(nueva), corte: corte.map(plano), ac: +corte.reduce((a, p) => a + areaPoli(p), 0).toFixed(2), acPlano: s.ac, cunetas };
 }
 
-// Elementos de obra en la sección (de la hoja ELEMENTOS, según la progresiva): {tipo, codigo, desc, lado, tramo, d, color}
-//   tramo y lado LI/LD (cunetas, barreras, muros…) → en su lado: la cuneta se resalta, la barrera se dibuja en el borde
-//   puntuales cercanos (alcantarillas, badenes, puentes…) → arriba a la izquierda, con la distancia (d > 0 = adelante)
+// Elementos de obra en la sección (de la hoja ELEMENTOS, según la progresiva): {tipo, codigo, desc, lado, tramo, d, color}.
+// En el dibujo van en una lista bajo la cuadrícula (como una nota del plano), sin líneas que crucen la sección.
 const NOMBRE_ELEM = { ALC: 'Alcantarilla', BAD: 'Badén', PTE: 'Puente', CUN: 'Cuneta', BAR: 'Barrera', DME: 'DME', AGU: 'Fuente de agua',
   PAT: 'Patio de máquinas', MCA: 'Muro C°A°', MUR: 'Muro', SEN: 'Señal', OTR: 'Elemento' };
 const xmlEsc = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
-export function svgTransversal(principal, otras = [], { recorte = false, elementos = [], titulo = '' } = {}) {
-  const s = principal.s, K = 10; // 10 unidades por metro, igual en horizontal y en vertical
-  const obra = [s.sr, ...(s.corte || []), ...(s.relleno || []), ...(s.sb || [])].flatMap(pares);
-  const todas = [s.tn, ...otras.map((o) => o.s.tn)].flatMap(pares).concat(obra);
-  if (!todas.length) return '';
-  let x0, x1;
-  if (recorte && obra.length) {
-    x0 = Math.min(...obra.map((p) => p[0])) - 4; x1 = Math.max(...obra.map((p) => p[0])) + 4;
-    if (x1 - x0 < 16) { const m = (x0 + x1) / 2; x0 = m - 8; x1 = m + 8; }
-  } else { x0 = Math.min(...todas.map((p) => p[0])); x1 = Math.max(...todas.map((p) => p[0])); }
-  const pts = todas.filter((p) => p[0] >= x0 - 0.01 && p[0] <= x1 + 0.01);
-  let z0 = Math.min(...pts.map((p) => p[1])), z1 = Math.max(...pts.map((p) => p[1]));
-  for (const f of [s.tn, ...otras.map((o) => o.s.tn)]) { // el terreno en los bordes del recorte también cuenta
-    for (const x of [x0, x1]) { const z = cotaEn(f, x); if (z != null) { z0 = Math.min(z0, z); z1 = Math.max(z1, z); } }
+// Datos de la plataforma para la tabla de la ficha: bordes de la carpeta, anchos, rasante (eje y bordes) y
+// pendiente transversal de cada lado (+ sube hacia afuera, − baja hacia afuera: bombeo o peralte)
+export function datosPlataforma(s) {
+  // replanteo: la rasante viene del corredor (techo de la carpeta hasta su borde); expediente: del contorno de la carpeta
+  const car = pares(s.car).sort((a, b) => a[0] - b[0]);
+  if (car.length >= 2) {
+    const [xL, zL] = car[0], [xR, zR] = car.at(-1), z0 = s.rs ?? cotaEn(s.car, 0);
+    const pend = (x, z) => (z0 == null || !x ? null : (100 * (z - z0)) / Math.abs(x));
+    return { xL, xR, zL, zR, z0, ancho: xR - xL, pL: pend(xL, zL), pR: pend(xR, zR) };
   }
-  const paso = x1 - x0 > 60 || z1 - z0 > 30 ? 5 : x1 - x0 < 12 ? 1 : 2;
-  const fs = Math.max(6, Math.min(13, ((x1 - x0) * K) / 30)); // letra en unidades de dibujo
-  // elementos de obra: los de un lado van rotulados abajo en su lado; los puntuales, en una lista bajo el dibujo
-  const ladoDe = (e) => (e.lado === 'LI' ? -1 : e.lado === 'LD' ? 1 : 0);
-  const deLado = elementos.filter((e) => e.tramo && ladoDe(e)), puntuales = elementos.filter((e) => !e.tramo || !ladoDe(e));
-  const filasLado = Math.max(deLado.filter((e) => ladoDe(e) < 0).length, deLado.filter((e) => ladoDe(e) > 0).length);
-  x0 = Math.floor(x0 / paso) * paso; x1 = Math.ceil(x1 / paso) * paso;
-  // abajo queda sitio para las cotas del eje y los rótulos de los elementos; arriba, para el título, los anchos y el bombeo
-  z0 = Math.floor((z0 - (fs * (3.2 + 1.3 * filasLado)) / K) / paso) * paso; z1 = Math.ceil((z1 + (fs * 3.4) / K) / paso) * paso;
-  const mx = fs * 4.2, mr = fs * 4.2, mb = fs * (2.4 + 1.3 * puntuales.length), mt = fs * 2.6; // márgenes en unidades de dibujo
-  const W = (x1 - x0) * K + mx + mr, H = (z1 - z0) * K + mb + mt;
+  const tsP = (s.ts || []).flatMap(pares);
+  if (!tsP.length) return null;
+  const xL = Math.min(...tsP.map((q) => q[0])), xR = Math.max(...tsP.map((q) => q[0]));
+  const zL = rasanteEn(s.ts, xL), zR = rasanteEn(s.ts, xR), z0 = s.rs ?? rasanteEn(s.ts, 0);
+  const pend = (x, z) => (z == null || z0 == null || !x ? null : (100 * (z - z0)) / Math.abs(x));
+  return { xL, xR, zL, zR, z0, ancho: xR - xL, pL: pend(xL, zL), pR: pend(xR, zR) };
+}
+
+// Colores y trazos del plano de secciones 1.16.6 (impreso en blanco): grilla gris, marco y textos negros, Km en
+// celeste, áreas en rojo, cotas del eje en verde, terreno a trazos rojizos, taludes y cunetas en magenta,
+// paquete en grises, corte achurado en rojo y relleno en verde
+const PLANO = { titulo: '#0097c4', grilla: '#a9a9a9', marco: '#1a1a1a', texto: '#1a1a1a', terreno: '#c0471c', talud: '#c800c8',
+  corte: '#e8202a', relleno: '#169c3a', cota: '#008f00', eje: '#1a1a1a', ts: '#4d4d4d', base: '#9b9b9b', subbase: '#cfcfcf', datum: '#6b6b6b' };
+
+export function svgTransversal(principal, otras = [], { recorte = false, elementos = [], titulo = '' } = {}) {
+  const s = principal.s, K = 10; // 10 unidades por metro, igual en horizontal y en vertical (ESC. H = ESC. V)
+  // línea terminada del proyecto: la superficie del corredor (replanteo) o la subrasante con cunetas y taludes (expediente)
+  const sup = s.sup || s.sr;
+  const obra = [sup, s.sr, ...(s.corte || []), ...(s.relleno || []), ...(s.sb || [])].flatMap(pares);
+  const terrenos = [s.tn, ...otras.map((o) => o.s.tn)];
+  if (!obra.length && !terrenos.flatMap(pares).length) return '';
+  // ancho simétrico respecto del eje, como en el plano (±18 m); en la ficha, la zona de la obra (al menos ±10 m)
+  const ext = obra.length ? Math.max(...obra.map((p) => Math.abs(p[0]))) : 8;
+  const mitad = recorte ? Math.max(10, Math.ceil((ext + 2) / 2) * 2) : Math.max(18, Math.ceil((ext + 1) / 2) * 2);
+  const x0 = -mitad, x1 = mitad;
+  const zs = [...obra, ...terrenos.flatMap(pares)].filter((p) => p[0] >= x0 - 1e-6 && p[0] <= x1 + 1e-6).map((p) => p[1]);
+  for (const f of terrenos) for (const x of [x0, x1]) { const z = cotaEn(f, x); if (z != null) zs.push(z); }
+  const paso = mitad > 30 || Math.max(...zs) - Math.min(...zs) > 30 ? 5 : 2;
+  const fs = Math.max(6, Math.min(14, ((x1 - x0) * K) / 28)); // letra en unidades de dibujo
+  // arriba, sitio para AC y AR; abajo, para CT y CR (como en el plano: dentro de la grilla)
+  let z0 = Math.floor((Math.min(...zs) - (fs * 2.8) / K) / paso) * paso, z1 = Math.ceil((Math.max(...zs) + (fs * 3.2) / K) / paso) * paso;
+  while (z1 - z0 < 4 * paso) { z0 -= paso; if (z1 - z0 < 4 * paso) z1 += paso; }
+  const lista = elementos.slice(0, 6);
+  const mx = fs * 4.4, mr = fs * 4.4, mt = fs * 2.8, mb = fs * (3.6 + 1.25 * lista.length); // márgenes en unidades de dibujo
+  const W = (x1 - x0) * K + mx + mr, H = (z1 - z0) * K + mt + mb;
   const X = (x) => +((x - x0) * K + mx).toFixed(1), Y = (z) => +((z1 - z) * K + mt).toFixed(1);
   const pl = (flat) => pares(flat).map(([x, z]) => `${X(x)},${Y(z)}`).join(' ');
-  const txt = (x, y, t, { tam = fs, color = CAD.texto, ancla = 'middle', peso = 400 } = {}) =>
-    `<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" font-size="${tam.toFixed(1)}" fill="${color}" text-anchor="${ancla}" font-weight="${peso}">${t}</text>`;
+  const txt = (x, y, t, { tam = fs, color = PLANO.texto, ancla = 'middle', peso = 400, halo = false } = {}) =>
+    `<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" font-size="${tam.toFixed(1)}" fill="${color}" text-anchor="${ancla}" font-weight="${peso}"${halo ? ' stroke="#fff" stroke-width="3" paint-order="stroke" stroke-linejoin="round"' : ''}>${t}</text>`;
   const out = [];
   out.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W.toFixed(0)} ${H.toFixed(0)}" width="${W.toFixed(0)}" height="${H.toFixed(0)}" font-family="Arial, Helvetica, sans-serif">`);
   out.push(`<defs>
-    <pattern id="pc" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" stroke="${CAD.corte}" stroke-width=".5"/></pattern>
-    <pattern id="pr" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)"><line x1="0" y1="0" x2="0" y2="6" stroke="${CAD.relleno}" stroke-width=".5"/></pattern>
+    <pattern id="pc" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="5" stroke="${PLANO.corte}" stroke-width=".6"/></pattern>
+    <pattern id="pr" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)"><line x1="0" y1="0" x2="0" y2="5" stroke="${PLANO.relleno}" stroke-width=".6"/></pattern>
   </defs><rect width="100%" height="100%" fill="#fff"/>`);
-  // grilla: horizontales de lado a lado con la cota a los dos lados; verticales solo bajo el terreno, como en el plano
+  // grilla del plano: horizontales de lado a lado con la cota a los dos lados; verticales solo bajo el terreno; marcas
+  // en el borde de arriba y las distancias al eje abajo
   const gx0 = X(x0), gx1 = X(x1), gy0 = Y(z0), gy1 = Y(z1);
   for (let i = 0, z = z0; z <= z1 + 1e-6; i++, z = z0 + i * paso) {
-    out.push(`<line x1="${gx0}" y1="${Y(z)}" x2="${gx1}" y2="${Y(z)}" stroke="${CAD.grilla}" ${fino(.7)}/>`);
-    out.push(txt(gx0 - fs * .5, Y(z) + fs * .35, z.toFixed(0), { ancla: 'end' }), txt(gx1 + fs * .5, Y(z) + fs * .35, z.toFixed(0), { ancla: 'start' }));
+    if (z > z0 && z < z1) out.push(`<line x1="${gx0}" y1="${Y(z)}" x2="${gx1}" y2="${Y(z)}" stroke="${PLANO.grilla}" ${fino(.6)}/>`);
+    out.push(txt(gx0 - fs * .45, Y(z) + fs * .35, z.toFixed(0), { ancla: 'end' }), txt(gx1 + fs * .45, Y(z) + fs * .35, z.toFixed(0), { ancla: 'start' }));
+    out.push(`<line x1="${(gx0 - fs * .25).toFixed(1)}" y1="${Y(z)}" x2="${gx0}" y2="${Y(z)}" stroke="${PLANO.marco}" ${fino(.8)}/>`,
+      `<line x1="${gx1}" y1="${Y(z)}" x2="${(gx1 + fs * .25).toFixed(1)}" y2="${Y(z)}" stroke="${PLANO.marco}" ${fino(.8)}/>`);
   }
   for (let x = x0; x <= x1 + 1e-6; x += paso) {
     const zt = cotaEn(s.tn, x);
-    if (zt != null && x !== 0) out.push(`<line x1="${X(x)}" y1="${Y(Math.min(zt, z1))}" x2="${X(x)}" y2="${gy0}" stroke="${CAD.grilla}" ${fino(.7)}/>`);
-    out.push(`<line x1="${X(x)}" y1="${gy1}" x2="${X(x)}" y2="${(gy1 + fs * .5).toFixed(1)}" stroke="${CAD.marco}" ${fino(.8)}/>`); // marcas arriba
-    out.push(txt(X(x), gy0 + fs * 1.3, String(x)));
+    if (zt != null && x !== 0 && x > x0 && x < x1) out.push(`<line x1="${X(x)}" y1="${Y(Math.min(zt, z1))}" x2="${X(x)}" y2="${gy0}" stroke="${PLANO.grilla}" ${fino(.6)}/>`);
+    out.push(`<line x1="${X(x)}" y1="${gy1}" x2="${X(x)}" y2="${(gy1 + fs * .45).toFixed(1)}" stroke="${PLANO.marco}" ${fino(.8)}/>`); // marcas arriba
+    out.push(`<line x1="${X(x)}" y1="${gy0}" x2="${X(x)}" y2="${(gy0 + fs * .3).toFixed(1)}" stroke="${PLANO.marco}" ${fino(.8)}/>`); // marcas abajo
+    out.push(txt(X(x), gy0 + fs * 1.35, String(x)));
   }
-  out.push(`<rect x="${gx0}" y="${gy1}" width="${(gx1 - gx0).toFixed(1)}" height="${(gy0 - gy1).toFixed(1)}" fill="none" stroke="${CAD.marco}" ${fino(1)}/>`);
+  out.push(`<rect x="${gx0}" y="${gy1}" width="${(gx1 - gx0).toFixed(1)}" height="${(gy0 - gy1).toFixed(1)}" fill="none" stroke="${PLANO.marco}" ${fino(1.1)}/>`);
   out.push(`<clipPath id="marco"><rect x="${gx0}" y="${gy1}" width="${(gx1 - gx0).toFixed(1)}" height="${(gy0 - gy1).toFixed(1)}"/></clipPath><g clip-path="url(#marco)">`);
-  // corte y relleno (achurados), pavimento (subbase, base y carpeta), proyecto y terrenos
-  for (const c of s.corte || []) out.push(`<polygon points="${pl(c)}" fill="url(#pc)" stroke="${CAD.corte}" ${fino(.8)}/>`);
-  for (const c of s.relleno || []) out.push(`<polygon points="${pl(c)}" fill="url(#pr)" stroke="${CAD.relleno}" ${fino(.8)}/>`);
-  // con la cuneta de la sección típica, la base y la subbase llegan hasta su cara exterior (como en la PST-02)
+  // corte y relleno achurados (sin borde, como en el plano)
+  for (const c of s.corte || []) out.push(`<polygon points="${pl(c)}" fill="url(#pc)" stroke="none"/>`);
+  for (const c of s.relleno || []) out.push(`<polygon points="${pl(c)}" fill="url(#pr)" stroke="none"/>`);
+  // proyecto: cunetas y taludes en magenta; debajo de la plataforma, la subrasante (Datum) fina
+  out.push(`<polyline points="${pl(sup)}" fill="none" stroke="${PLANO.talud}" ${fino(1.4)} stroke-linejoin="round"/>`);
+  if (s.sup) out.push(`<polyline points="${pl(s.sr)}" fill="none" stroke="${PLANO.datum}" ${fino(.7)} stroke-linejoin="round"/>`);
+  // paquete: subbase, base y tratamiento superficial en grises; con la cuneta de la sección típica (expediente), la
+  // base y la subbase llegan hasta su cara exterior (como en la PST-02)
   const cun = s.cunetas || [], cL = cun.find((c) => c.sg < 0), cR = cun.find((c) => c.sg > 0);
   if (cun.length) {
     const a = cL ? X(cL.C[0]) : gx0, b = cR ? X(cR.C[0]) : gx1;
     out.push(`<clipPath id="paquete"><rect x="${a}" y="${gy1}" width="${(b - a).toFixed(1)}" height="${(gy0 - gy1).toFixed(1)}"/></clipPath><g clip-path="url(#paquete)">`);
   }
-  for (const c of s.sb || []) out.push(`<polygon points="${pl(c)}" fill="${CAD.subbase}" stroke="#8d6e63" ${fino(.6)}/>`);
-  for (const c of s.bg || []) out.push(`<polygon points="${pl(c)}" fill="${CAD.base}" stroke="#607d8b" ${fino(.6)}/>`);
+  for (const c of s.sb || []) out.push(`<polygon points="${pl(c)}" fill="${PLANO.subbase}" stroke="#7a7a7a" ${fino(.5)}/>`);
+  for (const c of s.bg || []) out.push(`<polygon points="${pl(c)}" fill="${PLANO.base}" stroke="#666" ${fino(.5)}/>`);
   if (cun.length) out.push('</g>');
-  for (const c of s.ts || []) out.push(`<polygon points="${pl(c)}" fill="${CAD.ts}" stroke="#263238" ${fino(.8)}/>`);
-  // cuneta revestida: el canal libre en blanco y el concreto, pegados al borde de la carpeta
+  for (const c of s.ts || []) out.push(`<polygon points="${pl(c)}" fill="${PLANO.ts}" stroke="#262626" ${fino(.7)}/>`);
+  // cuneta revestida de la sección típica: el canal libre en blanco y el concreto
   for (const c of cun) {
     out.push(`<polygon points="${pl([c.A, c.B, c.C].flat())}" fill="#fff" stroke="none"/>`);
-    out.push(`<polygon points="${pl(c.forro.flat())}" fill="#9e9e9e" stroke="#424242" ${fino(.8)} stroke-linejoin="round"/>`);
+    out.push(`<polygon points="${pl(c.forro.flat())}" fill="#9e9e9e" stroke="#424242" ${fino(.7)} stroke-linejoin="round"/>`);
+    out.push(`<polyline points="${pl([c.A, c.B, c.C].flat())}" fill="none" stroke="${PLANO.talud}" ${fino(1.2)}/>`);
   }
-  for (const o of otras) out.push(`<polyline points="${pl(o.s.tn)}" fill="none" stroke="${colorFuente(o.fuente)}" ${fino(1.2)} stroke-dasharray="8 3 2 3"/>`);
-  out.push(`<polyline points="${pl(s.sr)}" fill="none" stroke="${CAD.proyecto}" ${fino(1.4)} stroke-linejoin="round"/>`);
-  out.push(`<polyline points="${pl(s.tn)}" fill="none" stroke="${colorFuente(principal.fuente)}" ${fino(1.4)} stroke-dasharray="6 3" stroke-linejoin="round"/>`);
+  // terrenos: el de la sección a trazos rojizos (como el plano); los de otras fuentes, raya-punto en su color
+  for (const o of otras) out.push(`<polyline points="${pl(o.s.tn)}" fill="none" stroke="${colorFuente(o.fuente)}" ${fino(1.1)} stroke-dasharray="8 3 2 3"/>`);
+  out.push(`<polyline points="${pl(s.tn)}" fill="none" stroke="${PLANO.terreno}" ${fino(1.3)} stroke-dasharray="7 3" stroke-linejoin="round"/>`);
   out.push('</g>');
-  // eje
-  out.push(`<line x1="${X(0)}" y1="${gy1}" x2="${X(0)}" y2="${gy0}" stroke="${CAD.eje}" ${fino(.9)} stroke-dasharray="12 3 2 3"/>`);
-  // título (Km) y áreas
-  out.push(txt(X(0), gy1 - fs * .9, xmlEsc(titulo || `Km ${fmtKm(s.p)}`), { tam: fs * 1.5, color: CAD.titulo, peso: 700 }));
-  out.push(txt(gx1 - fs * .6, gy1 + fs * 1.5, `AC = ${f2(s.ac || 0)} m²`, { color: CAD.corte, ancla: 'end' }));
-  out.push(txt(gx1 - fs * .6, gy1 + fs * 2.8, `AR = ${f2(s.ar || 0)} m²`, { color: CAD.relleno, ancla: 'end' }));
-  if (s.acPlano != null) out.push(txt(gx1 - fs * .6, gy1 + fs * 4.0, `AC del plano = ${f2(s.acPlano)} m²`, { color: CAD.marco, ancla: 'end', tam: fs * .8 }));
-  // cotas en el eje: terreno y subrasante, debajo de la obra
+  // eje de la vía: línea de trazos de lado a lado de la grilla
+  out.push(`<line x1="${X(0)}" y1="${(gy1 - fs * .2).toFixed(1)}" x2="${X(0)}" y2="${gy0}" stroke="${PLANO.eje}" ${fino(.9)} stroke-dasharray="10 3 2 3"/>`);
+  // título (Km) sobre la grilla y áreas arriba a la derecha
+  out.push(txt(X(0), gy1 - fs * .75, xmlEsc(titulo || `Km ${fmtKm(s.p)}`), { tam: fs * 1.45, color: PLANO.titulo, peso: 700 }));
+  out.push(txt(gx1 - fs * .7, gy1 + fs * 1.55, `AC = ${f2(s.ac || 0)} m²`, { color: PLANO.corte, ancla: 'end', halo: true }));
+  out.push(txt(gx1 - fs * .7, gy1 + fs * 2.85, `AR = ${f2(s.ar || 0)} m²`, { color: PLANO.corte, ancla: 'end', halo: true }));
+  // cotas en el eje: terreno (CT) y subrasante (CR), abajo a la derecha del eje, como en el plano
   const ct = s.ct ?? cotaEn(s.tn, 0), cr = s.cr ?? cotaEn(s.sr, 0);
-  if (ct != null || cr != null) {
-    const zb = Math.min(...[ct, cr, ...pares(s.sr).filter((q) => Math.abs(q[0]) < 6).map((q) => q[1])].filter((v) => v != null));
-    const yb = Math.min(gy0 - fs * (2.4 + 1.3 * filasLado), Y(zb) + fs * 1.4);
-    out.push(`<line x1="${X(0)}" y1="${Y(Math.min(ct ?? cr, cr ?? ct))}" x2="${X(0) + fs * .4}" y2="${(yb - fs * .3).toFixed(1)}" stroke="${CAD.cota}" ${fino(.7)}/>`);
-    if (ct != null) out.push(txt(X(0) + fs * .5, yb, `CT ${f2(ct)}`, { color: CAD.cota, ancla: 'start', tam: fs * .95 }));
-    if (cr != null) out.push(txt(X(0) + fs * .5, yb + fs * 1.15, `CR ${f2(cr)}`, { color: CAD.cota, ancla: 'start', tam: fs * .95 }));
-  }
-  // plataforma: rasante en los bordes, anchos a cada lado del eje y bombeo (de la carpeta, si está en la sección)
-  const tsP = (s.ts || []).flatMap(pares);
-  const bordeL = tsP.length ? Math.min(...tsP.map((q) => q[0])) : -3, bordeR = tsP.length ? Math.max(...tsP.map((q) => q[0])) : 3;
-  if (tsP.length) {
-    const xL = bordeL, xR = bordeR;
-    const zL = rasanteEn(s.ts, xL), zR = rasanteEn(s.ts, xR), z0r = rasanteEn(s.ts, 0) ?? (zL != null && zR != null ? (zL + zR) / 2 : null);
-    const alto = Math.max(...[zL, zR, z0r].filter((v) => v != null));
-    const yd = Y(alto) - fs * 2.2; // línea de cota de los anchos
-    const marca = (x) => `<line x1="${(X(x) - fs * .3).toFixed(1)}" y1="${(yd + fs * .3).toFixed(1)}" x2="${(X(x) + fs * .3).toFixed(1)}" y2="${(yd - fs * .3).toFixed(1)}" stroke="${CAD.texto}" ${fino(1)}/>`;
-    for (const [x, z] of [[xL, zL], [xR, zR]]) {
-      if (z == null) continue;
-      out.push(`<line x1="${X(x)}" y1="${(Y(z) - fs * .2).toFixed(1)}" x2="${X(x)}" y2="${(yd - fs * .5).toFixed(1)}" stroke="${CAD.texto}" ${fino(.6)}/>`);
-      // cota de la rasante en el borde, al lado de la línea de referencia
-      out.push(txt(X(x) + (x < 0 ? -fs * .3 : fs * .3), yd - fs * .8, f2(z), { color: CAD.cota, ancla: x < 0 ? 'end' : 'start', tam: fs * .9 }));
-    }
-    out.push(`<line x1="${X(xL)}" y1="${yd.toFixed(1)}" x2="${X(xR)}" y2="${yd.toFixed(1)}" stroke="${CAD.texto}" ${fino(.7)}/>`, marca(xL), marca(0), marca(xR));
-    if (xL < 0) out.push(txt((X(xL) + X(0)) / 2, yd - fs * .35, f2(-xL), { tam: fs * .9 }));
-    if (xR > 0) out.push(txt((X(0) + X(xR)) / 2, yd - fs * .35, f2(xR), { tam: fs * .9 }));
-    // bombeo: pendiente de la carpeta del eje al borde; la flecha apunta hacia donde baja
-    if (z0r != null) for (const [x, z] of [[xL, zL], [xR, zR]]) {
-      if (z == null || !x) continue;
-      const pct = (100 * (z0r - z)) / Math.abs(x), xm = x / 2, baja = pct >= 0 ? Math.sign(x) : -Math.sign(x);
-      const flecha = baja < 0 ? `← ${Math.abs(pct).toFixed(1)}%` : `${Math.abs(pct).toFixed(1)}% →`;
-      out.push(txt(X(xm), Y(rasanteEn(s.ts, xm) ?? (z0r + z) / 2) - fs * .55, flecha, { tam: fs * .8, color: CAD.texto }));
-    }
-  }
-  // elementos de un lado: la cuneta se resalta en el fondo de la subrasante junto al borde, la barrera se dibuja en el
-  // borde de la plataforma; cada uno con su rótulo abajo, en su lado, y una línea de referencia
-  const srP = pares(s.sr), fila = { '-1': 0, '1': 0 };
-  for (const e of deLado) {
-    const sg = ladoDe(e), borde = sg < 0 ? bordeL : bordeR;
-    let ax = borde, az = (s.ts?.length ? rasanteEn(s.ts, borde) : null) ?? cotaEn(s.sr, borde);
-    if (e.tipo === 'CUN') {
-      const c = cun.find((x) => x.sg === sg); // la cuneta de la sección típica, si se redibujó
-      const tramo = c ? [c.A, c.B, c.C] : srP.filter((q) => Math.sign(q[0]) === sg && Math.abs(q[0]) >= Math.abs(borde) - 0.05 && Math.abs(q[0]) <= Math.abs(borde) + 2).sort((a, b) => a[0] - b[0]);
-      if (tramo.length > 1) {
-        const fondo = tramo.reduce((a, b) => (b[1] < a[1] ? b : a));
-        ax = fondo[0]; az = fondo[1];
-        out.push(`<polyline points="${tramo.map(([x, z]) => `${X(x)},${Y(z)}`).join(' ')}" fill="none" stroke="${e.color}" ${fino(3.5)} stroke-linejoin="round" stroke-linecap="round" opacity=".85"/>`);
-      }
-    } else if (e.tipo === 'BAR' && az != null) {
-      const xb = X(borde) - sg * fs * .2;
-      out.push(`<line x1="${xb}" y1="${Y(az)}" x2="${xb}" y2="${Y(az + .75)}" stroke="${e.color}" ${fino(3)}/>`,
-        `<line x1="${xb - fs * .45}" y1="${Y(az + .6)}" x2="${xb + fs * .45}" y2="${Y(az + .6)}" stroke="${e.color}" ${fino(4)}/>`);
-      az += .6;
-    }
-    const k = fila[sg]++, ty = gy0 - fs * (.7 + 1.3 * k), tx = sg < 0 ? gx0 + fs * .6 : gx1 - fs * .6;
-    // las zonas de trabajo (voladura, suelos) se rotulan con su tipo
-    const texto = e.tipo === 'ZONA' ? `${xmlEsc(e.desc)} ${xmlEsc(e.codigo)}` : `${NOMBRE_ELEM[e.tipo] || e.tipo} ${xmlEsc(e.codigo)}`, largo = texto.length * fs * .5;
-    const cx = sg < 0 ? tx + fs * 1.1 + largo : tx - fs * 1.1 - largo; // extremo del rótulo hacia el eje
-    if (az != null && e.tipo !== 'ZONA') out.push(`<line x1="${cx.toFixed(1)}" y1="${(ty - fs * .35).toFixed(1)}" x2="${X(ax)}" y2="${Y(az)}" stroke="${CAD.texto}" ${fino(.6)}/>`);
-    out.push(`<rect x="${(sg < 0 ? tx : tx - fs * .8).toFixed(1)}" y="${(ty - fs * .75).toFixed(1)}" width="${(fs * .8).toFixed(1)}" height="${(fs * .8).toFixed(1)}" fill="${e.color}" stroke="#263238" ${fino(.5)}/>`);
-    out.push(txt(sg < 0 ? tx + fs * 1.1 : tx - fs * 1.1, ty, texto, { ancla: sg < 0 ? 'start' : 'end', tam: fs * .9 }));
-  }
-  // elementos puntuales cerca de esta progresiva (alcantarillas, badenes, puentes…): lista bajo el dibujo
-  puntuales.forEach((e, k) => {
-    const ty = gy0 + fs * (2.8 + 1.3 * k), d = Math.round(e.d);
-    const donde = d === 0 ? 'aquí' : `a ${Math.abs(d)} m ${d > 0 ? 'adelante' : 'atrás'}`;
-    out.push(`<rect x="${gx0.toFixed(1)}" y="${(ty - fs * .75).toFixed(1)}" width="${(fs * .8).toFixed(1)}" height="${(fs * .8).toFixed(1)}" fill="${e.color}" stroke="#263238" ${fino(.5)}/>`);
-    out.push(txt(gx0 + fs * 1.1, ty, `${xmlEsc(e.codigo)} · ${xmlEsc(e.desc || NOMBRE_ELEM[e.tipo] || e.tipo)}${e.lado ? ' ' + e.lado : ''} · ${donde}`, { ancla: 'start', tam: fs * .9 }));
+  if (ct != null) out.push(txt(X(0) + fs * .45, gy0 - fs * 1.45, `CT: ${f2(ct)}`, { color: PLANO.cota, ancla: 'start', tam: fs * .85, halo: true }));
+  if (cr != null) out.push(txt(X(0) + fs * .45, gy0 - fs * .45, `CR: ${f2(cr)}`, { color: PLANO.cota, ancla: 'start', tam: fs * .85, halo: true }));
+  // escala y elementos de obra de esta progresiva, bajo la grilla
+  out.push(txt(gx0, gy0 + fs * 2.75, 'ESC. H = ESC. V', { ancla: 'start', tam: fs * .85 }));
+  lista.forEach((e, k) => {
+    const ty = gy0 + fs * (4.0 + 1.25 * k), d = Math.round(e.d);
+    const donde = e.tramo ? (e.lado ? `lado ${e.lado}` : 'en esta progresiva') : d === 0 ? 'aquí' : `a ${Math.abs(d)} m ${d > 0 ? 'adelante' : 'atrás'}`;
+    const nombre = e.tipo === 'ZONA' ? e.desc : NOMBRE_ELEM[e.tipo] || e.desc || e.tipo;
+    out.push(`<rect x="${gx0.toFixed(1)}" y="${(ty - fs * .7).toFixed(1)}" width="${(fs * .75).toFixed(1)}" height="${(fs * .75).toFixed(1)}" fill="${e.color}" stroke="#262626" ${fino(.5)}/>`);
+    out.push(txt(gx0 + fs * 1.05, ty, `${xmlEsc(nombre)} ${xmlEsc(e.codigo)} · ${donde}`, { ancla: 'start', tam: fs * .85 }));
   });
   out.push('</svg>');
   return out.join('');

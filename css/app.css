@@ -114,6 +114,9 @@ body.recorrido #mira { display: none; }
 }
 .pin-obs span { display: block; transform: rotate(45deg); color: #fff; font: 800 14px/22px system-ui; text-align: center; }
 .leaflet-popup-content { font-size: 15px; margin: 12px 14px; }
+/* cuadro más alto que el mapa: se desplaza dentro (con el dedo en el celular); la sombra de abajo avisa que hay más */
+.leaflet-popup-scrolled { overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
+  touch-action: pan-y; padding-right: 4px; box-shadow: inset 0 -14px 12px -12px rgba(15, 42, 61, .35); }
 .leaflet-popup-content h3 { margin: 0 0 4px; font-size: 16px; }
 .leaflet-popup-content .btn { margin-top: 8px; width: 100%; }
 /* dos botones por fila, del mismo alto y sin partir el texto */
@@ -249,6 +252,8 @@ body.recorrido #mira { display: none; }
 .trans-ley i.h-relleno { background: repeating-linear-gradient(-45deg, #43a047 0 1px, #fff 1px 4px); border: 1px solid #43a047; }
 .trans-ley i.raya { height: 0; border-top: 1.5px dashed; border-radius: 0; vertical-align: 3px; }
 .trans-ley i.linea { height: 0; border-top: 1.5px solid; border-radius: 0; vertical-align: 3px; }
+.trans-ley i.paquete { background: linear-gradient(#4d4d4d 0 30%, #9b9b9b 30% 65%, #cfcfcf 65%); border: 1px solid #555; border-radius: 0; }
+.aviso-sec { margin: 6px 0; padding: 6px 8px; border-left: 3px solid #ef6c00; background: #fff3e0; font-size: 13px; color: #5d4037; border-radius: 0 6px 6px 0; }
 .punto-color { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: 0; }
 .tabla.vol th { text-align: right; font-size: 13px; color: var(--suave); padding: 4px; }
 .tabla.vol th:first-child, .tabla.vol td:first-child { text-align: left; }

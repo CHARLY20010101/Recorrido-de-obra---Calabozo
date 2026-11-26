@@ -7,9 +7,9 @@ import { iconoElemento, iconoPunto, iconoUsuario, miniTipo, svgPunto, SITUACION,
 import { leerSecciones, seccionEn, svgSeccion } from './seccion.js';
 import { abrirCamara, componer, ESTILO_BASE } from './camara.js';
 import { abrirVisor, medidas, miniatura, nombreCorto } from './laminas.js';
-import { svgTransversal, tipoSeccion, cotaEn, nombreFuente, colorFuente, ajustarCuneta } from './transversal.js';
+import { svgTransversal, tipoSeccion, cotaEn, nombreFuente, colorFuente, ajustarCuneta, datosPlataforma } from './transversal.js';
 
-const VERSION_APP = '5.3.0';
+const VERSION_APP = '5.3.1';
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const RAD = Math.PI / 180;
@@ -124,6 +124,14 @@ mapa.on('moveend', () => { if (!S.enVia) mostrarCentro(); });
 // Ventanas de los elementos, puntos y observaciones con un ancho mínimo: si no, Leaflet las ajusta al texto
 // y con códigos cortos (ALC36-01) los botones quedaban apretados y partidos
 const POPUP = { minWidth: 260, maxWidth: 300, autoPanPadding: [16, 16] };
+// En el celular un cuadro largo (situación, nota, observaciones, botones) era más alto que el mapa: se cortaba abajo
+// y no se podía bajar. Su alto máximo es ahora el del mapa (menos la flecha y los márgenes) y lo que sobra se
+// desplaza dentro del cuadro. Leaflet 1.9.4 lee maxHeight en _updateLayout, cada vez que el cuadro se abre o cambia.
+const layoutPopup = L.Popup.prototype._updateLayout;
+L.Popup.prototype._updateLayout = function () {
+  if (this._map) this.options.maxHeight = Math.max(160, this._map.getSize().y - 90);
+  return layoutPopup.call(this);
+};
 
 function dibujarProyecto() {
   Object.values(G).forEach((g) => g !== G.yo && g.clearLayers());
@@ -551,7 +559,12 @@ function seccionesEn(prog) {
       }
     }
   }
-  return Object.values(mejor).sort((x, y) => (x.fuente === 'EXPEDIENTE' ? -1 : y.fuente === 'EXPEDIENTE' ? 1 : 0));
+  // primero la del replanteo (donde lo hay manda: es el diseño vigente) y luego la del expediente; las demás fuentes
+  // (línea base, control) se comparan por su terreno. Con la del replanteo no se superpone el terreno del expediente:
+  // es otro eje, su sección no cae en la misma línea.
+  const orden = { REPLANTEO: 0, EXPEDIENTE: 1 };
+  const r = Object.values(mejor).sort((x, y) => (orden[x.fuente] ?? 2) - (orden[y.fuente] ?? 2));
+  return r[0]?.fuente === 'REPLANTEO' ? r.filter((x) => x.fuente !== 'EXPEDIENTE') : r;
 }
 
 // Lámina de sección típica que corresponde al tipo de sección (corte, relleno o media ladera)
@@ -631,6 +644,13 @@ function pintarTransversal(error = '') {
   if (S.transURL) URL.revokeObjectURL(S.transURL);
   S.transURL = URL.createObjectURL(new Blob([mini], { type: 'image/svg+xml' }));
   const ct = s.ct ?? cotaEn(s.tn, 0), cr = s.cr ?? cotaEn(s.sr, 0), h = ct != null && cr != null ? ct - cr : null;
+  // plataforma (de la carpeta de la sección): anchos, rasante y pendiente transversal de cada lado
+  const pf = datosPlataforma(sv);
+  const pend = (v) => (v == null ? '—' : `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(1)} %`);
+  // en el tramo del replanteo sin sección propia (su corredor quedó sobre un eje anterior) se ve la del expediente
+  const pv = S.eje.mostrar(prog);
+  const rep = S.secJuegos.filter((j) => j.fuente === 'REPLANTEO');
+  const sinRep = pri.fuente !== 'REPLANTEO' && rep.length && pv >= Math.min(...rep.map((j) => j.ini)) - 20 && pv <= Math.max(...rep.map((j) => j.fin)) + 20;
   const filaOtra = (o) => {
     const z = cotaEn(o.s.tn, 0), d = z != null && ct != null ? z - ct : null;
     return `<tr><td><span class="punto-color" style="background:${colorFuente(o.fuente)}"></span>Terreno ${esc(nombreFuente(o.fuente))} en el eje</td>
@@ -640,10 +660,16 @@ function pintarTransversal(error = '') {
   c.innerHTML = `
     <button class="lam-ver trans-ver"><span class="trans-img"><img src="${S.transURL}" alt="Sección transversal Km ${kmSec}"></span>
       <span class="lam-pie"><span>Km ${fmtKm(pri.m)}${otraKm ? ` (expediente ${fmtProg(s.p)})` : ''} · ${esc(nombreFuente(pri.fuente))}${Math.abs(pri.m - prog) > 0.5 ? ` (la más cercana a ${fmtKm(prog)})` : ''}</span><b>⤢ Ampliar</b></span></button>
-    <div class="trans-ley"><span><i class="raya" style="border-color:${colorFuente(pri.fuente)}"></i>Terreno</span><span><i class="linea" style="border-color:#1565c0"></i>Proyecto</span>
-      <span><i class="h-corte"></i>Corte</span><span><i class="h-relleno"></i>Relleno</span>${otras.map((o) => `<span><i class="raya" style="border-color:${colorFuente(o.fuente)}"></i>${esc(nombreFuente(o.fuente))}</span>`).join('')}</div>
+    <div class="trans-ley"><span><i class="raya" style="border-color:#c0471c"></i>Terreno</span><span><i class="linea" style="border-color:#c800c8"></i>Cuneta y talud</span>
+      <span><i class="paquete"></i>Paquete</span><span><i class="h-corte"></i>Corte</span><span><i class="h-relleno"></i>Relleno</span>${otras.map((o) => `<span><i class="raya" style="border-color:${colorFuente(o.fuente)}"></i>${esc(nombreFuente(o.fuente))}</span>`).join('')}</div>
+    ${sinRep ? '<p class="aviso-sec">El replanteo del contratista no trae una sección válida en esta progresiva (falta en su base o su corredor quedó sobre un eje anterior): se muestra la del expediente, solo de referencia.</p>' : ''}
+    ${s.obs ? `<p class="aviso-sec">⚠ ${esc(s.obs)}.</p>` : ''}
     <table class="tabla">
       <tr><td>Tipo de sección</td><td>${tipo === 'a nivel' ? 'A nivel' : tipo.charAt(0).toUpperCase() + tipo.slice(1)}</td></tr>
+      ${pf ? `<tr><td>Plataforma (carpeta)</td><td>${pf.ancho.toFixed(2)} m<br><span class="s">LI ${Math.abs(pf.xL).toFixed(2)} · LD ${pf.xR.toFixed(2)} m</span></td></tr>
+      <tr><td>Rasante en el eje</td><td>${fmtCota(pf.z0)}</td></tr>
+      <tr><td>Rasante en los bordes</td><td>LI ${fmtCota(pf.zL)} · LD ${fmtCota(pf.zR)}</td></tr>
+      <tr><td>Pendiente transversal</td><td>LI ${pend(pf.pL)} · LD ${pend(pf.pR)}<br><span class="s">− baja hacia el borde</span></td></tr>` : ''}
       <tr><td>Área de corte (AC)</td><td>${(sv.ac || 0).toFixed(2)} m²${sv.acPlano != null ? `<br><span class="s">plano: ${(sv.acPlano || 0).toFixed(2)} m²</span>` : ''}</td></tr>
       ${sv.cunetas?.length ? `<tr><td>Cuneta (sección típica)</td><td>${sv.cunetas.map((x) => x.lado).join(' y ')} · pegada a la carpeta</td></tr>` : ''}
       <tr><td>Área de relleno (AR)</td><td>${(s.ar || 0).toFixed(2)} m²</td></tr>

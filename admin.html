@@ -36,8 +36,9 @@
     <h2>2. Eje de la vía</h2>
     <p class="ayuda">Sube el eje en <b>DXF</b> (una polilínea; en AutoCAD/Civil 3D: guardar como DXF) o en <b>CSV</b> con columnas E, N (y PROG si la tienes). Reemplaza el eje actual; la hoja guarda una copia del anterior.</p>
     <p class="ayuda"><b>Eje con replanteo</b> (<b>02_datos\eje_vigente\EJE_VIGENTE.csv</b>, de 01_scripts\armar_eje_vigente.py): trae además PROG_EXP y ORIGEN y la ecuación de progresiva del empalme. Los elementos y las observaciones no cambian: guardan la progresiva del expediente y la app los ubica sobre el eje vigente. Cuando llegue otro tramo del replanteo, se vuelve a armar y a subir.</p>
-    <input id="f-eje" type="file" accept=".dxf,.csv,.txt">
-    <label class="btn" style="display:flex;align-items:center;justify-content:center;margin-top:8px">Eje del expediente, de referencia (EJE_EXPEDIENTE.csv)<input id="f-ejex" type="file" accept=".csv" hidden></label>
+    <p class="ayuda">Son dos botones distintos: <b>a)</b> el eje vigente, con el que la app mide las progresivas; <b>b)</b> el eje del expediente, que solo se dibuja de referencia (rayas moradas).</p>
+    <label class="btn primario" style="display:flex;align-items:center;justify-content:center;margin-top:8px">a) Eje vigente (EJE_VIGENTE.csv, o DXF/CSV del eje)<input id="f-eje" type="file" accept=".dxf,.csv,.txt" hidden></label>
+    <label class="btn" style="display:flex;align-items:center;justify-content:center;margin-top:8px">b) Eje del expediente, de referencia (EJE_EXPEDIENTE.csv)<input id="f-ejex" type="file" accept=".csv" hidden></label>
     <div id="eje-lista"></div>
     <div id="eje-op" class="oculto">
       <div id="eje-ajuste">
@@ -169,8 +170,10 @@ function calcular() {
 }
 $('#f-eje').onchange = async (e) => {
   const f = e.target.files[0]; if (!f) return;
+  e.target.value = '';
   const txt = await f.text();
-  $('#eje-lista').innerHTML = ''; elegida = null; $('#eje-op').classList.add('oculto');
+  $('#eje-lista').innerHTML = ''; elegida = null; ejeFinal = null; $('#eje-op').classList.add('oculto');
+  if (/EJE_EXPEDIENTE/i.test(f.name)) return res('#r-eje', `«${f.name}» es el eje del expediente de referencia: súbelo con el botón «b) Eje del expediente». No se cargó nada.`);
   if (/\.dxf$/i.test(f.name)) {
     polis = leerPolilineas(txt).filter((p) => p.largo > 50).slice(0, 25);
     if (!polis.length) return res('#r-eje', 'No encontré polilíneas en el DXF. Une el eje en una sola polilínea (comando JUNTAR) y vuelve a guardarlo como DXF.');
@@ -238,6 +241,8 @@ $('#f-ejex').onchange = async (e) => {
   e.target.value = '';
   const filas = leerCSV(await f.text());
   if (!filas.length || !('E' in filas[0]) || !('PROG' in filas[0])) return res('#r-eje', 'El CSV del eje del expediente debe tener columnas E, N y PROG.');
+  // el eje vigente trae PROG_EXP y ORIGEN: no va como referencia (es el error de cruzar los dos botones)
+  if ('PROG_EXP' in filas[0] || 'ORIGEN' in filas[0]) return res('#r-eje', `«${f.name}» es el eje VIGENTE (trae PROG_EXP y ORIGEN): súbelo con el botón «a) Eje vigente». No se cargó nada.`);
   if (!confirm(`¿Cargar «${f.name}» (${filas.length} puntos) como eje del expediente de referencia? Solo se ve en el mapa, a rayas; se puede apagar.`)) return;
   res('#r-eje', 'Subiendo…', true);
   try { const r = await post({ a: 'cargar_tabla', hoja: 'EJE_EXPEDIENTE', filas }); res('#r-eje', `Eje del expediente de referencia: ${r.filas} puntos cargados.`, true); }

@@ -132,8 +132,12 @@ export class Eje {
     for (const q of this.ecuaciones) { tramos.push([ini, q.m, salto]); salto += q.atras - q.adelante; ini = q.m; }
     tramos.push([ini, this.fin, salto]);
     const dentro = tramos.filter(([a, b, s]) => v + s >= a - 1e-6 && v + s <= b + 1e-6);
-    const t = dentro.length ? (adelante ? dentro.at(-1) : dentro[0]) : v < this.inicio ? tramos[0] : tramos.at(-1);
-    return v + t[2];
+    if (dentro.length) return v + (adelante ? dentro.at(-1) : dentro[0])[2];
+    // fuera de todo tramo: antes del inicio, después del final o en el salto de una ecuación que adelanta la
+    // progresiva (esos valores no existen): el punto más cercano del tramo más cercano
+    const lejos = ([a, b, s]) => Math.max(a - (v + s), 0, v + s - b);
+    const [a, b, s] = tramos.reduce((x, y) => (lejos(y) < lejos(x) ? y : x));
+    return Math.min(Math.max(v + s, a), b);
   }
 
   // Progresiva del expediente en una medida del eje, y al revés
