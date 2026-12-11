@@ -9,7 +9,7 @@ import { abrirCamara, componer, ESTILO_BASE } from './camara.js';
 import { abrirVisor, medidas, miniatura, nombreCorto } from './laminas.js';
 import { svgTransversal, tipoSeccion, cotaEn, nombreFuente, colorFuente, ajustarCuneta, datosPlataforma } from './transversal.js';
 
-const VERSION_APP = '5.3.1';
+const VERSION_APP = '5.4.0';
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const RAD = Math.PI / 180;
@@ -87,8 +87,12 @@ G.exp = L.layerGroup().addTo(mapa);
 // zonas de trabajo (voladura de roca, tipos de suelo…), debajo de los elementos
 mapa.createPane('zonas').style.zIndex = 380;
 G.zonas = L.layerGroup().addTo(mapa);
+// propuesta de diseño de la supervisión (paquete de secciones PROP-… con su propio eje): solo para comparar, debajo
+// del eje vigente
+mapa.createPane('ejeProp').style.zIndex = 395;
+G.prop = L.layerGroup().addTo(mapa);
 const capas = L.control.layers(capasBase, {
-  'Elementos de obra': G.elem, 'Expediente (eje y ubicaciones originales)': G.exp, 'Zonas de trabajo': G.zonas,
+  'Elementos de obra': G.elem, 'Expediente (eje y ubicaciones originales)': G.exp, 'Propuesta DG-2018 de la supervisión': G.prop, 'Zonas de trabajo': G.zonas,
   'Observaciones': G.obs, 'Puntos de control (BM)': G.bm, 'Marcas cada 100 m': G.cien, 'Curvas (PC, PI, PT)': G.curvas,
 }, { position: 'topright' }).addTo(mapa);
 // botón «?» con la leyenda de colores y distintivos, debajo del de capas
@@ -198,6 +202,7 @@ function dibujarProyecto() {
       .bindPopup(() => popupPunto(p), POPUP).addTo(G.bm);
   }
   dibujarObs();
+  dibujarPropuesta();
   S.capasCurva = new Map(); // G.curvas quedó vacío arriba
   if (mapa.hasLayer(G.curvas)) dibujarCurvas();
 }
@@ -506,7 +511,8 @@ function fichaProgresiva(prog) {
 // Igual que las láminas: el servidor manda la lista y cada paquete se descarga una vez y queda en el teléfono.
 function leerJuegosSecc(datos) {
   return (datos.secciones || []).filter((j) => j.clave).map((j) => ({
-    clave: String(j.clave), fuente: j.fuente || 'OTRO', descripcion: j.descripcion || '', documento: j.documento || '',
+    // la hoja guarda las fuentes conocidas; la propuesta de la supervisión se reconoce por su clave (PROP-…)
+    clave: String(j.clave), fuente: /^PROP-/i.test(String(j.clave)) ? 'PROPUESTA' : j.fuente || 'OTRO', descripcion: j.descripcion || '', documento: j.documento || '',
     ini: +j.progIni || 0, fin: +j.progFin || 0, n: +j.n || 0, actualizado: j.actualizado || '', paquete: j.paquete,
   }));
 }
@@ -520,11 +526,12 @@ async function prepararSecciones() {
   const guardadas = (await kv.get('secc:' + id)) || {};
   let cambio = false;
   // proyecto de archivo: los paquetes vienen dentro del archivo
-  for (const j of lista) if (j.paquete && guardadas[j.clave]?.actualizado !== j.actualizado) { guardadas[j.clave] = { actualizado: j.actualizado, secciones: j.paquete.secciones }; cambio = true; }
+  for (const j of lista) if (j.paquete && guardadas[j.clave]?.actualizado !== j.actualizado) { guardadas[j.clave] = { actualizado: j.actualizado, secciones: j.paquete.secciones, eje: j.paquete.eje }; cambio = true; }
   for (const k of Object.keys(guardadas)) if (!lista.some((j) => j.clave === k)) { delete guardadas[k]; cambio = true; }
   if (cambio) await kv.set('secc:' + id, guardadas);
   if (S.actual !== id) return;
   S.secCache = guardadas;
+  dibujarPropuesta();
   refrescarFichaSecciones();
   if (!p.url || !navigator.onLine || !autorizado()) return;
   for (const j of lista) {
@@ -532,9 +539,11 @@ async function prepararSecciones() {
     try {
       const r = await A().llamar('secciones', { clave: j.clave });
       if (S.actual !== id) return;
-      guardadas[j.clave] = { actualizado: j.actualizado, secciones: JSON.parse(r.datos).secciones };
+      const paq = JSON.parse(r.datos);
+      guardadas[j.clave] = { actualizado: j.actualizado, secciones: paq.secciones, eje: paq.eje };
       await kv.set('secc:' + id, guardadas);
       S.secCache = guardadas;
+      if (j.fuente === 'PROPUESTA') dibujarPropuesta();
       refrescarFichaSecciones();
     } catch (e) { if (!(await manejarAcceso(e))) refrescarFichaSecciones('No se pudieron descargar las secciones: ' + e.message); return; }
   }
@@ -546,6 +555,7 @@ async function prepararSecciones() {
 function seccionesEn(prog) {
   const mejor = {};
   for (const j of S.secJuegos) {
+    if (j.fuente === 'PROPUESTA') continue; // va con su propio eje: ver propuestaEn
     const g = S.secCache[j.clave], delExp = j.fuente === 'EXPEDIENTE';
     const pj = delExp ? S.eje.aExp(prog) : S.eje.mostrar(prog);
     if (!g || pj < j.ini - 20 || pj > j.fin + 20) continue;
@@ -565,6 +575,140 @@ function seccionesEn(prog) {
   const orden = { REPLANTEO: 0, EXPEDIENTE: 1 };
   const r = Object.values(mejor).sort((x, y) => (orden[x.fuente] ?? 2) - (orden[y.fuente] ?? 2));
   return r[0]?.fuente === 'REPLANTEO' ? r.filter((x) => x.fuente !== 'EXPEDIENTE') : r;
+}
+
+// ---- propuesta de diseño de la supervisión (paquetes PROP-…): su propio eje, sus progresivas y sus secciones ----
+// Es otro trazo y no cambia nada de lo vigente (eje, progresivas, elementos): se dibuja aparte y, en la ficha, cada
+// punto del eje vigente se proyecta sobre el eje propuesto para mostrar su sección más cercana.
+const COLOR_PROP = '#ef6c00';
+const ejesProp = new Map();
+function ejeProp(j) {
+  const g = S.secCache[j.clave];
+  if (!S.eje || !g?.eje?.length || !g.secciones?.length) return null;
+  const k = j.clave + '|' + j.actualizado;
+  if (!ejesProp.has(k)) ejesProp.set(k, new Eje(g.eje, S.eje.zona, S.eje.sur));
+  return ejesProp.get(k);
+}
+const juegosProp = () => S.secJuegos.filter((j) => j.fuente === 'PROPUESTA' && ejeProp(j));
+
+function dibujarPropuesta() {
+  G.prop.clearLayers();
+  for (const j of juegosProp()) {
+    const ej = ejeProp(j), ll = ej.latlngs();
+    L.polyline(ll, { pane: 'ejeProp', color: '#fff', weight: 6, opacity: .75, interactive: false }).addTo(G.prop);
+    L.polyline(ll, { pane: 'ejeProp', color: COLOR_PROP, weight: 3, opacity: 1, dashArray: '10 7', interactive: false }).addTo(G.prop);
+    // franja para tocarla con el dedo: abre la ficha de esa progresiva con la sección de la propuesta
+    L.polyline(ll, { pane: 'ejeProp', color: '#000', weight: 24, opacity: 0 }).addTo(G.prop)
+      .on('click', (e) => { S.vistaSec = 'prop'; fichaProgresiva(ubicarLatLon(e.latlng.lat, e.latlng.lng).prog); });
+    for (const { m, valor } of ej.rotulos(500)) {
+      L.marker(ej.puntoLatLon(m), { icon: L.divIcon({ className: 'prop-km', html: `<div class="etq-prop">P ${fmtProg(valor)}</div>`, iconSize: null, iconAnchor: [-6, -6] }), interactive: false }).addTo(G.prop);
+    }
+  }
+}
+
+// Sección de la propuesta frente a la medida «prog» del eje vigente: el punto del eje vigente se proyecta sobre el eje
+// propuesto (cerca de la misma progresiva, para no saltar a otra curva) y se toma su sección más cercana (≤ 15 m)
+function propuestaEn(prog) {
+  if (!S.eje) return null;
+  const [E, N] = S.eje.punto(prog);
+  let mejor = null;
+  for (const j of juegosProp()) {
+    const ej = ejeProp(j), u = ej.ubicar(E, N, S.eje.mostrar(prog));
+    if (u.dist > 40) continue;
+    const a = S.secCache[j.clave].secciones;
+    let lo = 0, hi = a.length - 1;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (a[m].p < u.prog) lo = m + 1; else hi = m; }
+    for (const i of [lo - 1, lo]) {
+      const s = a[i];
+      if (!s || Math.abs(s.p - u.prog) > 15) continue;
+      if (!mejor || Math.abs(s.p - u.prog) < Math.abs(mejor.s.p - mejor.sp)) mejor = { juego: j, ej, s, i, secs: a, sp: u.prog };
+    }
+  }
+  return mejor;
+}
+
+// Perfil longitudinal corto (±150 m) con el terreno y las rasantes; escala vertical exagerada para que se lea
+function svgPerfil(series, centro, ancho = 300) {
+  const x0 = centro - ancho / 2, x1 = centro + ancho / 2;
+  const ss = series.map((s) => ({ ...s, pts: s.pts.filter(([x, z]) => z != null && x >= x0 && x <= x1).sort((a, b) => a[0] - b[0]) })).filter((s) => s.pts.length > 1);
+  const zs = ss.flatMap((s) => s.pts.map((q) => q[1]));
+  if (!zs.length) return '';
+  const W = 600, H = 220, ml = 40, mr = 10, mt = 10, mb = 22;
+  let z0 = Math.min(...zs), z1 = Math.max(...zs);
+  const paso = [1, 2, 5, 10, 20, 50].find((k) => (z1 - z0) / k <= 6) || 100;
+  z0 = Math.floor(z0 / paso) * paso; z1 = Math.ceil(z1 / paso) * paso;
+  if (z1 - z0 < 2 * paso) z1 = z0 + 2 * paso;
+  const X = (x) => (ml + ((x - x0) / (x1 - x0)) * (W - ml - mr)).toFixed(1), Y = (z) => (mt + ((z1 - z) / (z1 - z0)) * (H - mt - mb)).toFixed(1);
+  const o = [`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="100%" font-family="Arial, Helvetica, sans-serif" font-size="11"><rect width="100%" height="100%" fill="#fff"/>`];
+  for (let z = z0; z <= z1 + 1e-6; z += paso) o.push(`<line x1="${ml}" x2="${W - mr}" y1="${Y(z)}" y2="${Y(z)}" stroke="#e3e7eb"/><text x="${ml - 4}" y="${(+Y(z) + 4).toFixed(1)}" text-anchor="end" fill="#555">${z.toFixed(0)}</text>`);
+  for (let x = Math.ceil(x0 / 50) * 50; x <= x1; x += 50) o.push(`<line x1="${X(x)}" x2="${X(x)}" y1="${mt}" y2="${H - mb}" stroke="#e3e7eb"/><text x="${X(x)}" y="${H - 6}" text-anchor="middle" fill="#555">${fmtProg(x)}</text>`);
+  o.push(`<line x1="${X(centro)}" x2="${X(centro)}" y1="${mt}" y2="${H - mb}" stroke="#ffb300" stroke-width="2"/>`);
+  for (const s of ss) o.push(`<polyline fill="none" stroke="${s.color}" stroke-width="${s.grosor || 2}"${s.raya ? ` stroke-dasharray="${s.raya}"` : ''} stroke-linejoin="round" points="${s.pts.map(([x, z]) => `${X(x)},${Y(z)}`).join(' ')}"/>`);
+  o.push('</svg>');
+  return o.join('');
+}
+
+// Ficha: la sección de la propuesta, su perfil (±150 m) y la comparación con el replanteo vigente en ese punto
+function pintarPropuesta(c, prop, selector) {
+  const { s, juego, ej, secs, i } = prop;
+  const [Ep, Np] = ej.punto(s.p), v = S.eje.ubicar(Ep, Np, S.fichaProg.prog);
+  const tipo = tipoSeccion(s), titulo = `Propuesta Km ${fmtProg(s.p, 2)}`;
+  const dib = { fuente: 'PROPUESTA', juego, s, m: v.prog };
+  const svg = svgTransversal(dib, [], { titulo }), mini = svgTransversal(dib, [], { recorte: true, titulo });
+  if (S.transURL) URL.revokeObjectURL(S.transURL);
+  S.transURL = URL.createObjectURL(new Blob([mini], { type: 'image/svg+xml' }));
+  // la sección del replanteo frente a ese punto, para comparar cotas
+  const r = seccionesEn(v.prog).find((x) => x.fuente === 'REPLANTEO');
+  const rsR = r?.s.rs ?? null, ctR = r ? r.s.ct ?? cotaEn(r.s.tn, 0) : null;
+  // pendiente de la rasante entre las secciones vecinas (≈ ±10 m)
+  const a = secs[Math.max(i - 2, 0)], b = secs[Math.min(i + 2, secs.length - 1)];
+  const pl = b.p - a.p > 1 && a.rs != null && b.rs != null ? ((b.rs - a.rs) / (b.p - a.p)) * 100 : null;
+  const ct = s.ct ?? cotaEn(s.tn, 0), cr = s.cr ?? cotaEn(s.sr, 0), h = ct != null && cr != null ? ct - cr : null;
+  const pf = datosPlataforma(s);
+  const sg = (x, d = 2) => `${x >= 0 ? '+' : '−'}${Math.abs(x).toFixed(d)}`;
+  // perfil: terreno y rasante de la propuesta, y la rasante del replanteo llevada a las progresivas de la propuesta
+  const cerca = secs.filter((q) => Math.abs(q.p - s.p) <= 160);
+  const repPts = [];
+  for (const jr of S.secJuegos.filter((x) => x.fuente === 'REPLANTEO')) {
+    const pv = S.eje.mostrar(v.prog);
+    for (const q of S.secCache[jr.clave]?.secciones || []) {
+      if (Math.abs(q.p - pv) > 200 || q.rs == null) continue;
+      const [E2, N2] = S.eje.punto(S.eje.medida(q.p)), u = ej.ubicar(E2, N2, s.p);
+      if (u.dist <= 40 && Math.abs(u.prog - s.p) <= 160) repPts.push([u.prog, q.rs]);
+    }
+  }
+  const perfil = svgPerfil([
+    { pts: cerca.map((q) => [q.p, q.ct]), color: '#c0471c', raya: '5 3', grosor: 1.5 },
+    { pts: repPts, color: colorFuente('REPLANTEO'), raya: '7 4', grosor: 1.8 },
+    { pts: cerca.map((q) => [q.p, q.rs]), color: COLOR_PROP, grosor: 2.5 },
+  ], s.p);
+  c.innerHTML = `${selector}
+    <button class="lam-ver trans-ver"><span class="trans-img"><img src="${S.transURL}" alt="Sección de la propuesta Km ${fmtProg(s.p, 2)}"></span>
+      <span class="lam-pie"><span>Propuesta Km ${fmtProg(s.p)} · frente al Km ${fmtKm(v.prog)} vigente</span><b>⤢ Ampliar</b></span></button>
+    <div class="trans-ley"><span><i class="raya" style="border-color:#c0471c"></i>Terreno</span><span><i class="linea" style="border-color:#c800c8"></i>Cuneta y talud</span>
+      <span><i class="paquete"></i>Paquete</span><span><i class="h-corte"></i>Corte</span><span><i class="h-relleno"></i>Relleno</span></div>
+    <p class="aviso-sec">Propuesta de diseño de la supervisión (DG-2018), solo para comparar: no reemplaza el replanteo vigente del contratista.</p>
+    <table class="tabla">
+      <tr><td>Eje propuesto</td><td>${v.dist < 0.5 ? 'Sobre el eje vigente' : `${v.dist.toFixed(1)} m a la ${v.off < 0 ? 'izquierda (LI)' : 'derecha (LD)'} del eje vigente`}<br><span class="s">Km ${fmtProg(s.p, 2)} de la propuesta = Km ${fmtKm(v.prog, 2)} vigente</span></td></tr>
+      <tr><td>Tipo de sección</td><td>${tipo === 'a nivel' ? 'A nivel' : tipo.charAt(0).toUpperCase() + tipo.slice(1)}</td></tr>
+      ${pf ? `<tr><td>Plataforma (carpeta)</td><td>${pf.ancho.toFixed(2)} m<br><span class="s">LI ${Math.abs(pf.xL).toFixed(2)} · LD ${pf.xR.toFixed(2)} m</span></td></tr>
+      <tr><td>Pendiente transversal</td><td>LI ${pf.pL == null ? '—' : sg(pf.pL, 1) + ' %'} · LD ${pf.pR == null ? '—' : sg(pf.pR, 1) + ' %'}<br><span class="s">− baja hacia el borde</span></td></tr>` : ''}
+      <tr><td>Rasante en el eje</td><td>${fmtCota(s.rs)}${rsR != null ? `<br><span class="s">replanteo ${fmtCota(rsR)} · propuesta − replanteo ${sg(s.rs - rsR)} m</span>` : ''}</td></tr>
+      <tr><td>Pendiente de la rasante</td><td>${pl == null ? '—' : sg(pl) + ' %'}<br><span class="s">+ sube en el sentido de la progresiva</span></td></tr>
+      <tr><td>Cota del terreno en el eje (CT)</td><td>${fmtCota(ct)}${ctR != null ? `<br><span class="s">en el eje vigente: ${fmtCota(ctR)}</span>` : ''}</td></tr>
+      <tr><td>Cota de subrasante en el eje (CR)</td><td>${fmtCota(cr)}</td></tr>
+      ${h != null ? `<tr><td>En el eje, hasta la subrasante</td><td>${h >= 0 ? 'corte' : 'relleno'} ${Math.abs(h).toFixed(2)} m</td></tr>` : ''}
+      <tr><td>Área de corte (AC)</td><td>${(s.ac || 0).toFixed(2)} m²${r ? `<br><span class="s">replanteo: ${(r.s.ac || 0).toFixed(2)} m²</span>` : ''}</td></tr>
+      <tr><td>Área de relleno (AR)</td><td>${(s.ar || 0).toFixed(2)} m²${r ? `<br><span class="s">replanteo: ${(r.s.ar || 0).toFixed(2)} m²</span>` : ''}</td></tr>
+    </table>
+    ${perfil ? `<h4 class="perfil-t">Perfil longitudinal de la propuesta (±150 m)</h4><div class="perfil-prop">${perfil}</div>
+    <div class="trans-ley"><span><i class="raya" style="border-color:#c0471c"></i>Terreno (eje propuesto)</span><span><i class="linea" style="border-color:${COLOR_PROP};border-top-width:2.5px"></i>Rasante propuesta</span>${repPts.length ? `<span><i class="raya" style="border-color:${colorFuente('REPLANTEO')}"></i>Rasante del replanteo</span>` : ''}</div>
+    <p class="ayuda">Escala vertical exagerada. La línea amarilla es esta progresiva.</p>` : ''}
+    <p class="ayuda">Fuente: ${esc(juego.documento || juego.descripcion || 'Propuesta de la supervisión')}.</p>`;
+  c.querySelector('.trans-ver').onclick = () => {
+    try { abrirVisor({ titulo: `Propuesta · Km ${fmtProg(s.p)}`, svg, enfoques: {}, inicial: '', textoTodo: 'Sección completa' }); }
+    catch (e) { mostrarAviso('No se pudo abrir la sección: ' + e.message); }
+  };
 }
 
 // Lámina de sección típica que corresponde al tipo de sección (corte, relleno o media ladera)
@@ -615,12 +759,19 @@ function pintarTransversal(error = '') {
   const c = $('#fk-trans');
   if (!c || !S.fichaProg) return;
   const { prog } = S.fichaProg;
+  // donde hay propuesta de la supervisión, dos botones: la sección vigente o la de la propuesta
+  const prop = propuestaEn(prog);
+  const selector = prop ? `<div class="chips vista-sec"><button data-vista="" class="${S.vistaSec === 'prop' ? '' : 'sel'}">Replanteo vigente</button>
+    <button data-vista="prop" class="${S.vistaSec === 'prop' ? 'sel' : ''}"><i class="punto-color" style="background:${COLOR_PROP}"></i>Propuesta DG-2018</button></div>` : '';
+  const enlazar = () => c.querySelectorAll('[data-vista]').forEach((b) => b.onclick = () => { S.vistaSec = b.dataset.vista; refrescarFichaSecciones(); });
+  if (prop && S.vistaSec === 'prop') { pintarPropuesta(c, prop, selector); enlazar(); return; }
   const cerca = seccionesEn(prog);
   if (!cerca.length) {
-    const cubre = S.secJuegos.some((j) => prog >= j.ini - 20 && prog <= j.fin + 20);
-    c.innerHTML = `<p class="ayuda">${error ? esc(error) : !S.secJuegos.length ? 'El proyecto aún no tiene secciones transversales cargadas.'
+    const cubre = S.secJuegos.some((j) => j.fuente !== 'PROPUESTA' && prog >= j.ini - 20 && prog <= j.fin + 20);
+    c.innerHTML = selector + `<p class="ayuda">${error ? esc(error) : !S.secJuegos.length ? 'El proyecto aún no tiene secciones transversales cargadas.'
       : cubre ? (navigator.onLine ? 'Descargando las secciones de este tramo…' : 'Las secciones de este tramo se descargarán cuando haya internet.')
         : 'No hay secciones cargadas para este tramo.'}</p>`;
+    enlazar();
     return;
   }
   const pri = cerca[0], otras = cerca.slice(1), s = pri.s;
@@ -657,7 +808,7 @@ function pintarTransversal(error = '') {
       <td>${fmtCota(z)}${d != null ? ` <span class="s">(${d >= 0 ? '+' : ''}${d.toFixed(2)} m)</span>` : ''}</td></tr>
       ${o.s.ac != null ? `<tr><td>AC / AR ${esc(nombreFuente(o.fuente))}</td><td>${o.s.ac.toFixed(2)} / ${(o.s.ar || 0).toFixed(2)} m²</td></tr>` : ''}`;
   };
-  c.innerHTML = `
+  c.innerHTML = `${selector}
     <button class="lam-ver trans-ver"><span class="trans-img"><img src="${S.transURL}" alt="Sección transversal Km ${kmSec}"></span>
       <span class="lam-pie"><span>Km ${fmtKm(pri.m)}${otraKm ? ` (expediente ${fmtProg(s.p)})` : ''} · ${esc(nombreFuente(pri.fuente))}${Math.abs(pri.m - prog) > 0.5 ? ` (la más cercana a ${fmtKm(prog)})` : ''}</span><b>⤢ Ampliar</b></span></button>
     <div class="trans-ley"><span><i class="raya" style="border-color:#c0471c"></i>Terreno</span><span><i class="linea" style="border-color:#c800c8"></i>Cuneta y talud</span>
@@ -683,6 +834,7 @@ function pintarTransversal(error = '') {
     try { abrirVisor({ titulo: `Sección Km ${fmtKm(pri.m)} · ${nombreFuente(pri.fuente)}`, svg, enfoques: {}, inicial: '', textoTodo: 'Sección completa' }); }
     catch (e) { mostrarAviso('No se pudo abrir la sección: ' + e.message); }
   };
+  enlazar();
 }
 
 // Volúmenes de corte y relleno por tramo de 5 km según las secciones cargadas (áreas medias), por fuente
@@ -1989,7 +2141,8 @@ function leyenda() {
     ${Object.values(TIPOS_ZONA).map(([t, col]) => fila(`<span class="ley-zona" style="border-color:${col};background:${col}55"></span>`, t)).join('')}
     <p><b>Ejes</b></p>
     ${fila('<span style="display:inline-block;width:22px;border-top:4px solid #ffd54f;outline:1px solid #555"></span>', 'Eje vigente (replanteo donde lo hay)')}
-    ${fila('<span style="display:inline-block;width:22px;border-top:3px dashed #8e24aa"></span>', 'Eje del expediente (referencia)')}`);
+    ${fila('<span style="display:inline-block;width:22px;border-top:3px dashed #8e24aa"></span>', 'Eje del expediente (referencia)')}
+    ${juegosProp().length ? fila(`<span style="display:inline-block;width:22px;border-top:3px dashed ${COLOR_PROP}"></span>`, 'Propuesta DG-2018 de la supervisión (solo para comparar; rótulos «P» cada 500 m con sus progresivas)') : ''}`);
 }
 
 // Secciones transversales: la de donde estás (o la de la mira + del mapa) o la de una progresiva que escribas

@@ -320,11 +320,11 @@ $('#f-lam').onchange = async (e) => {
 };
 
 // ---- secciones transversales: paquetes por tramo con su fuente ----
-const FUENTE = { EXPEDIENTE: 'Expediente', LINEA_BASE: 'Línea base', REPLANTEO: 'Replanteo', CONTROL: 'Control', OTRO: 'Otra' };
+const FUENTE = { EXPEDIENTE: 'Expediente', LINEA_BASE: 'Línea base', REPLANTEO: 'Replanteo', CONTROL: 'Control', PROPUESTA: 'Propuesta de la supervisión (para comparar)', OTRO: 'Otra' };
 function verSecciones(lista) {
   lista = [...lista].sort((a, b) => (a.fuente + a.progIni).localeCompare(b.fuente + b.progIni, 'es', { numeric: true }));
   $('#sec-lista').innerHTML = lista.length ? `<table><tr><th>Clave</th><th>Fuente</th><th>Tramo</th><th>Secc.</th><th></th></tr>${lista.map((s) => `<tr>
-      <td>${esc(s.clave)}</td><td>${esc(FUENTE[s.fuente] || s.fuente)}<br><span class="ayuda">${esc(s.documento)}</span></td>
+      <td>${esc(s.clave)}</td><td>${esc(FUENTE[/^PROP-/i.test(s.clave) ? 'PROPUESTA' : s.fuente] || s.fuente)}<br><span class="ayuda">${esc(s.documento)}</span></td>
       <td>${fmtProg(s.progIni)} a ${fmtProg(s.progFin)}</td><td>${s.n}</td>
       <td><button class="btn peligro" data-q="${esc(s.clave)}">Quitar</button></td></tr>`).join('')}</table>`
     : '<p class="ayuda">Aún no hay secciones cargadas.</p>';

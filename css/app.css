@@ -97,6 +97,9 @@ body.recorrido #mira { display: none; }
 .mk-yo svg { filter: drop-shadow(0 1px 3px rgba(0,0,0,.5)); transition: transform .4s; }
 .mk-bm svg { filter: drop-shadow(0 1px 2px rgba(0,0,0,.6)); }
 .etq-100 { color: #000; font: 600 11px system-ui, sans-serif; text-shadow: 0 0 3px #fff, 0 0 3px #fff; white-space: nowrap; }
+/* propuesta de la supervisión: rótulos «P» cada 500 m, de lejos no */
+.etq-prop { background: #ef6c00; color: #fff; font: 700 11px system-ui, sans-serif; padding: 1px 5px; border-radius: 4px; white-space: nowrap; box-shadow: 0 0 0 1px #fff; }
+.lejos .prop-km { display: none; }
 /* ecuación de progresiva en el empalme del replanteo con el expediente */
 .etq-ecuacion { background: #fff8e1; color: #5d4037; border: 1px solid #ff8f00; border-radius: 6px; padding: 2px 6px;
   font: 600 11px system-ui, sans-serif; white-space: nowrap; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
@@ -255,6 +258,11 @@ body.recorrido #mira { display: none; }
 .trans-ley i.paquete { background: linear-gradient(#4d4d4d 0 30%, #9b9b9b 30% 65%, #cfcfcf 65%); border: 1px solid #555; border-radius: 0; }
 .aviso-sec { margin: 6px 0; padding: 6px 8px; border-left: 3px solid #ef6c00; background: #fff3e0; font-size: 13px; color: #5d4037; border-radius: 0 6px 6px 0; }
 .punto-color { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: 0; }
+.chips.vista-sec { margin: 4px 0 8px; gap: 6px; }
+.chips.vista-sec button { font-size: 13px; padding: 6px 11px; }
+.perfil-t { margin: 14px 0 4px; font-size: 14px; color: var(--azul); }
+.perfil-prop { border: 1px solid #dfe3e7; border-radius: 8px; overflow: hidden; background: #fff; }
+.perfil-prop svg { display: block; }
 .tabla.vol th { text-align: right; font-size: 13px; color: var(--suave); padding: 4px; }
 .tabla.vol th:first-child, .tabla.vol td:first-child { text-align: left; }
 .tabla.vol td { text-align: right; font-variant-numeric: tabular-nums; }

@@ -7,6 +7,7 @@ export const FUENTES = {
   LINEA_BASE: ['Línea base', '#8e24aa'],
   REPLANTEO: ['Replanteo', '#00897b'],
   CONTROL: ['Control', '#e53935'],
+  PROPUESTA: ['Propuesta DG-2018', '#ef6c00'],
   OTRO: ['Otra fuente', '#546e7a'],
 };
 export const nombreFuente = (f) => (FUENTES[f] || FUENTES.OTRO)[0];
