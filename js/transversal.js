@@ -7,7 +7,7 @@ export const FUENTES = {
   LINEA_BASE: ['Línea base', '#8e24aa'],
   REPLANTEO: ['Replanteo', '#00897b'],
   CONTROL: ['Control', '#e53935'],
-  PROPUESTA: ['Propuesta DG-2018', '#ef6c00'],
+  PROPUESTA: ['Propuesta', '#ef6c00'],
   OTRO: ['Otra fuente', '#546e7a'],
 };
 export const nombreFuente = (f) => (FUENTES[f] || FUENTES.OTRO)[0];
@@ -234,6 +234,8 @@ export function svgTransversal(principal, otras = [], { recorte = false, element
   for (const c of s.relleno || []) out.push(`<polygon points="${pl(c)}" fill="url(#pr)" stroke="none"/>`);
   // proyecto: cunetas y taludes en magenta; debajo de la plataforma, la subrasante (Datum) fina
   out.push(`<polyline points="${pl(sup)}" fill="none" stroke="${PLANO.talud}" ${fino(1.4)} stroke-linejoin="round"/>`);
+  // escalones en el terreno, bajo el relleno (los de la propuesta)
+  if (s.esc) out.push(`<polyline points="${pl(s.esc)}" fill="none" stroke="#5d4037" ${fino(1)} stroke-dasharray="4 2" stroke-linejoin="round"/>`);
   if (s.sup) out.push(`<polyline points="${pl(s.sr)}" fill="none" stroke="${PLANO.datum}" ${fino(.7)} stroke-linejoin="round"/>`);
   // paquete: subbase, base y tratamiento superficial en grises; con la cuneta de la sección típica (expediente), la
   // base y la subbase llegan hasta su cara exterior (como en la PST-02)

@@ -99,7 +99,11 @@ body.recorrido #mira { display: none; }
 .etq-100 { color: #000; font: 600 11px system-ui, sans-serif; text-shadow: 0 0 3px #fff, 0 0 3px #fff; white-space: nowrap; }
 /* propuesta de la supervisión: rótulos «P» cada 500 m, de lejos no */
 .etq-prop { background: #ef6c00; color: #fff; font: 700 11px system-ui, sans-serif; padding: 1px 5px; border-radius: 4px; white-space: nowrap; box-shadow: 0 0 0 1px #fff; }
-.lejos .prop-km { display: none; }
+.lejos .prop-km, .lejos .prop-obra, .prop-curva { display: none; }
+.detalle .prop-curva { display: block; }
+.etq-prop-obra { display: inline-block; background: #fff; color: #bf360c; border: 2px solid #ef6c00; font: 700 11px system-ui, sans-serif; padding: 0 4px; border-radius: 5px; white-space: nowrap; box-shadow: 0 1px 3px rgba(0,0,0,.4); cursor: pointer; }
+.etq-prop-curva { display: inline-block; color: #bf360c; font: 700 11px system-ui, sans-serif; white-space: nowrap; text-shadow: 0 0 3px #fff, 0 0 3px #fff, 0 0 3px #fff; }
+.etq-prop-curva.lenta { color: #fff; background: #c62828; text-shadow: none; padding: 1px 5px; border-radius: 4px; }
 /* ecuación de progresiva en el empalme del replanteo con el expediente */
 .etq-ecuacion { background: #fff8e1; color: #5d4037; border: 1px solid #ff8f00; border-radius: 6px; padding: 2px 6px;
   font: 600 11px system-ui, sans-serif; white-space: nowrap; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
@@ -115,7 +119,12 @@ body.recorrido #mira { display: none; }
   width: 26px; height: 26px; border-radius: 50% 50% 50% 0; transform: rotate(-45deg);
   border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.5);
 }
+/* etapa: gota con ! (al hacer la propuesta) o cuadro con E (al ejecutarla) */
+.pin-obs.ejecucion { border-radius: 6px; border-color: #111; transform: none; }
+.ley-obs { display: inline-flex; width: 22px; height: 22px; align-items: center; justify-content: center; background: #e65100; color: #fff; font-weight: 800; border: 2px solid #fff; border-radius: 50% 50% 50% 0; box-shadow: 0 0 0 1px #90a4ae; flex: none; }
+.ley-obs.ejecucion { border-radius: 5px; border-color: #111; }
 .pin-obs span { display: block; transform: rotate(45deg); color: #fff; font: 800 14px/22px system-ui; text-align: center; }
+.pin-obs.ejecucion span { transform: none; }
 .leaflet-popup-content { font-size: 15px; margin: 12px 14px; }
 /* cuadro más alto que el mapa: se desplaza dentro (con el dedo en el celular); la sombra de abajo avisa que hay más */
 .leaflet-popup-scrolled { overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
@@ -231,6 +240,9 @@ body.recorrido #mira { display: none; }
 .tabla { width: 100%; border-collapse: collapse; font-size: 14px; margin-top: 8px; }
 .tabla td { padding: 6px 4px; border-bottom: 1px solid var(--borde); vertical-align: top; }
 .tabla td:last-child { text-align: right; font-weight: 700; white-space: nowrap; }
+#fk-trans .tabla td:last-child { white-space: normal; }
+#fk-trans .tabla td:first-child { min-width: 104px; }
+#fk-trans .tabla .s { font-weight: 400; font-size: 13px; color: var(--suave); }
 .tabla tr.total td { border-top: 2px solid var(--azul); }
 .aviso-linea { background: #fff8e1; border-left: 4px solid var(--acento); padding: 8px 10px; border-radius: 6px; font-size: 14px; }
 .aviso-linea.mal { background: #fdecea; border-left-color: var(--mal); }
@@ -413,6 +425,8 @@ textarea { min-height: 96px; resize: vertical; }
 .etq.mal { background: #fdecea; color: var(--mal); }
 .etq.info { background: #e3f0fb; color: #1565c0; }
 .etq.gris { background: #eceff1; color: #616161; }
+.etq.etapa-propuesta { background: #fff0e0; color: #bf360c; }
+.etq.etapa-ejecucion { background: #263238; color: #fff; }
 
 /* elementos anulados (gris y tachados) y cambios aún no enviados al servidor */
 .mk-elem.anulado .ie { filter: grayscale(1); opacity: .55; position: relative; }

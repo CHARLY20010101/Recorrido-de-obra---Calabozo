@@ -116,7 +116,25 @@
   </div>
 
   <div class="tarjeta">
-    <h2>8. Respaldo</h2>
+    <h2>8. Retirar observaciones de un tramo</h2>
+    <p class="ayuda">Para limpiar el mapa de un tramo. Escribe de qué progresiva a qué progresiva y mira la lista: vienen <b>marcadas para retirar las que no son de obras de arte</b> (alcantarillas, badenes, pontones, canaletas, drenes). Marca o desmarca las que quieras y retíralas.</p>
+    <p class="ayuda">No se borra nada: la observación pasa a <b>ANULADA</b>, deja de verse en el mapa y conserva su texto y sus fotos en la hoja. Para recuperar una: en la app, ☰ → Observaciones → «Ver las anuladas», ábrela y cambia su estado.</p>
+    <div class="fila" style="align-items:flex-end">
+      <div class="crece"><label class="campo" for="lo-ini">Desde (progresiva de la app)</label><input id="lo-ini" type="text" inputmode="decimal" value="5+000"></div>
+      <div class="crece"><label class="campo" for="lo-fin">Hasta</label><input id="lo-fin" type="text" inputmode="decimal" value="10+000"></div>
+    </div>
+    <button class="btn" id="lo-ver" style="width:100%;margin-top:8px">Ver las observaciones del tramo</button>
+    <div id="lo-op" class="oculto">
+      <div id="lo-lista" style="overflow-x:auto;margin-top:10px"></div>
+      <label class="campo" for="lo-motivo">Motivo (queda en el historial)</label>
+      <input id="lo-motivo" type="text" value="No corresponde a obras de arte; se retira al cargar la propuesta definitiva">
+      <button class="btn primario" id="lo-aplicar" style="margin-top:10px;width:100%">Retirar las marcadas</button>
+    </div>
+    <div id="r-lo" class="res"></div>
+  </div>
+
+  <div class="tarjeta">
+    <h2>9. Respaldo</h2>
     <p class="ayuda">Descarga el proyecto como archivo .json. La app puede abrirlo sin conexión a la hoja (por ejemplo, para otra persona o como respaldo).</p>
     <button class="btn" id="respaldo">Descargar archivo del proyecto</button>
     <div id="r-resp" class="res"></div>
@@ -127,7 +145,7 @@
 import { leerPolilineas, conProgresiva, leerCSV } from './js/dxf.js';
 import { api } from './js/api.js';
 import { kv } from './js/store.js';
-import { parseProg, fmtProg } from './js/geo.js';
+import { Eje, parseProg, fmtProg } from './js/geo.js';
 
 const $ = (s) => document.querySelector(s);
 const res = (id, txt, ok) => { const e = $(id); e.textContent = txt; e.className = 'res ' + (ok ? 'ok' : 'mal'); };
@@ -320,7 +338,7 @@ $('#f-lam').onchange = async (e) => {
 };
 
 // ---- secciones transversales: paquetes por tramo con su fuente ----
-const FUENTE = { EXPEDIENTE: 'Expediente', LINEA_BASE: 'Línea base', REPLANTEO: 'Replanteo', CONTROL: 'Control', PROPUESTA: 'Propuesta de la supervisión (para comparar)', OTRO: 'Otra' };
+const FUENTE = { EXPEDIENTE: 'Expediente', LINEA_BASE: 'Línea base', REPLANTEO: 'Replanteo', CONTROL: 'Control', PROPUESTA: 'Propuesta de la supervisión', OTRO: 'Otra' };
 function verSecciones(lista) {
   lista = [...lista].sort((a, b) => (a.fuente + a.progIni).localeCompare(b.fuente + b.progIni, 'es', { numeric: true }));
   $('#sec-lista').innerHTML = lista.length ? `<table><tr><th>Clave</th><th>Fuente</th><th>Tramo</th><th>Secc.</th><th></th></tr>${lista.map((s) => `<tr>
@@ -401,6 +419,51 @@ $('#paq-aplicar').onclick = async () => {
     res('#r-paq', `${r.aplicados} de ${marcados.length} cambio(s) aplicados.${malos.length ? ' No se aplicaron: ' + malos.map((x) => `${marcados[x.i].clave} (${x.error})`).join('; ') : ' El equipo los verá al actualizar la app.'}`, !malos.length);
     if (!malos.length) { $('#paq-op').classList.add('oculto'); paquete = null; }
   } catch (er) { res('#r-paq', 'Error: ' + er.message); }
+};
+
+// ---- retirar observaciones de un tramo (pasan a ANULADA: se conservan con sus fotos y se pueden restaurar) ----
+// De obras de arte: las de una alcantarilla, badén, pontón, puente o muro, o las que los nombran. El vínculo con una cuneta
+// o un DME no cuenta: la app lo propone sola por cercanía
+const ES_OBRA = /alcantarilla|bad[eé]n|pont[oó]n|puente|canaleta|obras? de arte|\bdren(es|aje)?\b|\bmuros?\b/i, NO_OBRA = /variaci[oó]n de trazo/i;
+let obsTramo = [];
+$('#lo-ver').onclick = async () => {
+  const a = parseProg($('#lo-ini').value), b = parseProg($('#lo-fin').value);
+  $('#lo-op').classList.add('oculto');
+  if (a == null || b == null || b <= a) return res('#r-lo', 'Escribe las progresivas como en los planos, p. ej. 5+000 y 10+000.');
+  res('#r-lo', 'Leyendo las observaciones…', true);
+  try {
+    const d = await get('proyecto'), { obs } = await get('obs');
+    const eje = new Eje(d.eje, +d.config.ZONA_UTM || 17, true), tipo = Object.fromEntries((d.elementos || []).map((x) => [String(x.CODIGO), String(x.TIPO).toUpperCase()]));
+    obsTramo = (obs || []).filter((o) => o.estado !== 'ANULADA' && o.prog != null)
+      .map((o) => ({ ...o, km: eje.mostrar(eje.deExp(+o.prog)), arte: ['ALC', 'BAD', 'PON', 'PTE', 'PUE', 'MUR'].includes(tipo[o.elemento]) || (ES_OBRA.test(o.texto) && !NO_OBRA.test(o.texto)) }))
+      .filter((o) => o.km >= a - 0.5 && o.km <= b + 0.5).sort((x, y) => x.km - y.km);
+  } catch (er) { return res('#r-lo', 'Error: ' + er.message); }
+  if (!obsTramo.length) return res('#r-lo', 'No hay observaciones vigentes en ese tramo.', true);
+  $('#lo-lista').innerHTML = `<table><tr><th></th><th>Km</th><th>Observación</th></tr>${obsTramo.map((o, i) => `<tr>
+      <td><input type="checkbox" data-i="${i}" aria-label="Retirar" ${o.arte ? '' : 'checked'}></td><td style="white-space:nowrap">${fmtProg(o.km)}</td>
+      <td>${esc(o.texto) || '<i>Sin texto</i>'}<br><span class="ayuda">${esc(o.categoria)}${o.elemento ? ' · ' + esc(o.elemento) : ''} · ${esc(o.usuario)}${o.fotos?.length ? ` · 📷 ${o.fotos.length}` : ''} · <b>${o.arte ? 'obra de arte: se queda' : 'no es obra de arte'}</b></span></td></tr>`).join('')}</table>`;
+  const contar = () => { const n = document.querySelectorAll('#lo-lista input:checked').length; $('#lo-aplicar').textContent = `Retirar las marcadas (${n})`; $('#lo-aplicar').disabled = !n; };
+  $('#lo-lista').onchange = contar; contar();
+  $('#lo-op').classList.remove('oculto');
+  res('#r-lo', `${obsTramo.length} observaciones en el tramo: ${obsTramo.filter((o) => o.arte).length} de obras de arte y ${obsTramo.filter((o) => !o.arte).length} de otros temas.`, true);
+};
+$('#lo-aplicar').onclick = async () => {
+  const marcadas = [...document.querySelectorAll('#lo-lista input:checked')].map((x) => obsTramo[+x.dataset.i]), motivo = $('#lo-motivo').value.trim();
+  if (!marcadas.length) return;
+  if (!motivo) return res('#r-lo', 'Escribe el motivo.');
+  if (!confirm(`¿Retirar ${marcadas.length} observación(es)? Dejan de verse en el mapa de todo el equipo. Se conservan como ANULADAS, con sus fotos, y se pueden restaurar.`)) return;
+  $('#lo-aplicar').disabled = true;
+  let n = 0; const malas = [];
+  try {
+    for (let i = 0; i < marcadas.length; i += 50) {
+      res('#r-lo', `Retirando ${i + 1} a ${Math.min(i + 50, marcadas.length)} de ${marcadas.length}…`, true);
+      const parte = marcadas.slice(i, i + 50);
+      const r = await post({ a: 'cambios_aplicar', documento: `Limpieza del tramo ${$('#lo-ini').value} a ${$('#lo-fin').value}`, cambios: parte.map((o) => ({ hoja: 'OBSERVACIONES', clave: o.id, accion: 'ANULAR', motivo })) });
+      n += r.aplicados; r.resultados.filter((x) => !x.ok).forEach((x) => malas.push(`${fmtProg(parte[x.i].km)} (${x.error})`));
+    }
+    $('#lo-op').classList.add('oculto');
+    res('#r-lo', `${n} observación(es) retiradas.${malas.length ? ' No se pudo con: ' + malas.join('; ') : ' El equipo lo verá al actualizar la app.'}`, !malas.length);
+  } catch (er) { res('#r-lo', `Error: ${er.message}. Se retiraron ${n}; vuelve a pulsar «Ver las observaciones del tramo».`); $('#lo-aplicar').disabled = false; }
 };
 
 $('#respaldo').onclick = async () => {

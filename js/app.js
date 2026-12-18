@@ -9,7 +9,7 @@ import { abrirCamara, componer, ESTILO_BASE } from './camara.js';
 import { abrirVisor, medidas, miniatura, nombreCorto } from './laminas.js';
 import { svgTransversal, tipoSeccion, cotaEn, nombreFuente, colorFuente, ajustarCuneta, datosPlataforma } from './transversal.js';
 
-const VERSION_APP = '5.4.0';
+const VERSION_APP = '5.5.0';
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const RAD = Math.PI / 180;
@@ -24,6 +24,12 @@ const AJUSTES_BASE = {
 };
 const CATEGORIAS = ['Calidad', 'Seguridad', 'Avance', 'Medio ambiente', 'Topografía', 'Otro'];
 const ESTADOS_OBS = ['ABIERTA', 'EN PROCESO', 'LEVANTADA', 'ANULADA'];
+// Etapa de cada observación (v5.5): al hacer la propuesta de diseño o al ejecutarla en obra. Las dos se guardan y se
+// filtran en el mapa, en la lista y en la ficha; las registradas antes de la v5.5 son de la propuesta
+const ETAPAS = { PROPUESTA: { nombre: 'Realización de la propuesta', corto: 'Propuesta', letra: '!' }, EJECUCION: { nombre: 'Ejecución de la propuesta', corto: 'Ejecución', letra: 'E' } };
+const etapaDe = (o) => (String(o.etapa).toUpperCase() === 'EJECUCION' ? 'EJECUCION' : 'PROPUESTA');
+const etqEtapa = (o) => `<span class="etq etapa-${etapaDe(o).toLowerCase()}">${ETAPAS[etapaDe(o)].corto}</span>`;
+const enEtapa = (o) => !S.etapaVer || etapaDe(o) === S.etapaVer;
 // colores según la función (agua en azules, seguridad en naranja y amarillo, tierra en ocre…), como TIPOS_BASE de Codigo.gs
 const TIPOS_BASE = {
   ALC: ['Alcantarilla', '#2962ff'], BAD: ['Badén', '#00bcd4'], PTE: ['Puente / pontón', '#e53935'],
@@ -40,6 +46,7 @@ const S = {
   pos: null, u: null, watch: null, pausado: false, gpsError: '', enVia: false, seguir: true, sim: null, wake: null,
   hist: [], dir: 1, ultTramo: null, avisados: new Set(), fueraCont: 0, avisoFuera: false,
   audioListo: false, encuadrar: false, mkYo: null, circPrec: null,
+  etapaVer: '', // etapa de las observaciones que se muestran ('' = las dos)
 };
 // Progresivas: el eje mide en continuo (S.u.prog, e.ini… son medidas del eje); en pantalla va la progresiva vigente,
 // con la ecuación del empalme del replanteo si la hay; las hojas guardan la del expediente, única en toda la vía
@@ -90,9 +97,10 @@ G.zonas = L.layerGroup().addTo(mapa);
 // propuesta de diseño de la supervisión (paquete de secciones PROP-… con su propio eje): solo para comparar, debajo
 // del eje vigente
 mapa.createPane('ejeProp').style.zIndex = 395;
+mapa.createPane('rotProp').style.zIndex = 590; // sus rótulos, debajo de los íconos de los elementos (600)
 G.prop = L.layerGroup().addTo(mapa);
 const capas = L.control.layers(capasBase, {
-  'Elementos de obra': G.elem, 'Expediente (eje y ubicaciones originales)': G.exp, 'Propuesta DG-2018 de la supervisión': G.prop, 'Zonas de trabajo': G.zonas,
+  'Elementos de obra': G.elem, 'Expediente (eje y ubicaciones originales)': G.exp, 'Propuesta de la supervisión (km 5-10)': G.prop, 'Zonas de trabajo': G.zonas,
   'Observaciones': G.obs, 'Puntos de control (BM)': G.bm, 'Marcas cada 100 m': G.cien, 'Curvas (PC, PI, PT)': G.curvas,
 }, { position: 'topright' }).addTo(mapa);
 // botón «?» con la leyenda de colores y distintivos, debajo del de capas
@@ -115,6 +123,7 @@ const zoomClases = () => {
   mapa.getContainer().classList.toggle('lejos', mapa.getZoom() < 14);
   mapa.getContainer().classList.toggle('cerca', mapa.getZoom() >= 16);
   mapa.getContainer().classList.toggle('muycerca', mapa.getZoom() >= 17);
+  mapa.getContainer().classList.toggle('detalle', mapa.getZoom() >= 18);
 };
 mapa.on('zoomend', zoomClases);
 zoomClases();
@@ -178,8 +187,9 @@ function dibujarProyecto() {
     // tramos: línea de color a lo largo del eje; el icono va en el punto medio
     if (tramo) L.polyline(S.eje.tramoLatLon(e.ini, e.fin, off), anulado ? { color: '#9e9e9e', weight: 5, opacity: .6, dashArray: '6 8' } : { color, weight: 6, opacity: .9 })
       .bindPopup(() => popupElemento(e), POPUP).addTo(capa);
-    const p = tramo ? (e.ini + e.fin) / 2 : e.ini;
-    e.capa = L.marker(S.eje.puntoLatLon(p, off), {
+    // obra de arte del diseño: en su cruce sobre el eje de la propuesta (ver obraDe)
+    const p = tramo ? (e.ini + e.fin) / 2 : e.ini, obra = obraDe(e);
+    e.capa = L.marker(obra ? utmALatLon(obra.E, obra.N, S.eje.zona, S.eje.sur) : S.eje.puntoLatLon(p, off), {
       icon: iconoElemento(e.tipo, anulado ? '#9e9e9e' : color, anulado ? 'exp' : e.pendiente ? 'pendiente' : '', sit, anulado ? null : seg),
       title: `${e.codigo} · ${e.desc} · ${SITUACION[sit].nombre}${anulado ? '' : ' · Seguimiento: ' + SEGUIMIENTO[seg].nombre}`, riseOnHover: true, zIndexOffset: anulado ? -500 : 0,
     }).bindPopup(() => popupElemento(e), POPUP).addTo(capa);
@@ -397,7 +407,8 @@ function fichaProgresiva(prog) {
     return { e, d: prog < a ? a - prog : prog > b ? b - prog : 0 };
   }).filter((x) => Math.abs(x.d) <= 150).sort((x, y) => Math.abs(x.d) - Math.abs(y.d));
   const ptos = S.puntos.map((p) => ({ p, d: Math.hypot(p.E - E, p.N - N) })).sort((x, y) => x.d - y.d).slice(0, 3);
-  const obs = S.obs.filter((o) => o.estado !== 'ANULADA' && Math.abs(mObs(o) - prog) <= 200).sort((x, y) => Math.abs(mObs(x) - prog) - Math.abs(mObs(y) - prog));
+  const obsCerca = S.obs.filter((o) => o.estado !== 'ANULADA' && Math.abs(mObs(o) - prog) <= 200);
+  const obs = obsCerca.filter(enEtapa).sort((x, y) => Math.abs(mObs(x) - prog) - Math.abs(mObs(y) - prog));
   const mi = desdeMi(E, N);
   const total = sec ? sec.capas.reduce((s, c) => s + c.cm, 0) : 0;
 
@@ -458,8 +469,9 @@ function fichaProgresiva(prog) {
       <span class="der">${etqEstadoPunto(p.estado)}</span></button>`).join('') || '<p class="ayuda">El proyecto no tiene puntos de control cargados.</p>'}
 
     <h3 class="ficha-t">Observaciones (±200 m)</h3>
-    ${obs.map((o) => `<button class="item" data-o="${esc(o.id)}"><span><span class="t">${esc(o.categoria)} · Km ${fmtKm(mObs(o))}</span><br>
-      <span class="s">${esc((o.texto || '').slice(0, 70))}</span></span><span class="der"><span class="etq ${o.estado === 'LEVANTADA' ? 'ok' : 'mal'}">${esc(o.estado)}</span></span></button>`).join('') || '<p class="ayuda">Ninguna en este tramo.</p>'}
+    ${obsCerca.length ? chipsEtapa(obsCerca) : ''}
+    ${obs.map((o) => `<button class="item" data-o="${esc(o.id)}"><span><span class="t">${esc(o.categoria)} · Km ${fmtKm(mObs(o))}</span> ${etqEtapa(o)}<br>
+      <span class="s">${esc((o.texto || '').slice(0, 70))}</span></span><span class="der"><span class="etq ${o.estado === 'LEVANTADA' ? 'ok' : 'mal'}">${esc(o.estado)}</span></span></button>`).join('') || `<p class="ayuda">${obsCerca.length ? 'Ninguna de esta etapa en este tramo.' : 'Ninguna en este tramo.'}</p>`}
 
     <div class="botones"><button class="btn" id="fk-mapa">Ver en el mapa</button><button class="btn primario" id="fk-obs">＋ Observación aquí</button></div>
     ${puede('tecnico') ? '<div class="botones"><button class="btn" id="fk-elem">＋ Elemento aquí</button><button class="btn" id="fk-zona">＋ Zona aquí</button></div>' : ''}`);
@@ -478,6 +490,7 @@ function fichaProgresiva(prog) {
     cerrarHoja(); setSeguir(false); G.bm.addTo(mapa); mapa.setView([p.lat, p.lon], 17); setTimeout(() => p.capa?.openPopup(), 300);
   });
   c.querySelectorAll('[data-o]').forEach((b) => b.onclick = () => abrirObs(b.dataset.o));
+  alElegirEtapa(c, () => { const y = c.scrollTop; fichaProgresiva(prog); c.scrollTop = y; });
   c.querySelector('#fk-mapa').onclick = () => { cerrarHoja(); setSeguir(false); mapa.setView(pt, Math.max(mapa.getZoom(), 17)); };
   c.querySelector('#fk-obs').onclick = () => abrirObs(null, { prog, off: 0, fuente: 'Ficha de progresiva' });
   c.querySelector('#fk-elem')?.addEventListener('click', () => editarElemento(null, { prog }));
@@ -517,6 +530,9 @@ function leerJuegosSecc(datos) {
   }));
 }
 
+// lo que se guarda en el teléfono de cada paquete; la propuesta trae además su eje, curvas, rasante (PIV) y obras de arte
+// (v: 2 = guardado con esos datos; una propuesta que bajó una app anterior a la 5.5 se vuelve a descargar)
+const delPaquete = (j, q) => ({ v: 2, actualizado: j.actualizado, secciones: q.secciones, eje: q.eje, curvas: q.curvas, perfil: q.perfil, obras: q.obras });
 let secCola = Promise.resolve();
 const colaSecciones = () => { secCola = secCola.then(prepararSecciones).catch(() => {}); };
 async function prepararSecciones() {
@@ -526,24 +542,24 @@ async function prepararSecciones() {
   const guardadas = (await kv.get('secc:' + id)) || {};
   let cambio = false;
   // proyecto de archivo: los paquetes vienen dentro del archivo
-  for (const j of lista) if (j.paquete && guardadas[j.clave]?.actualizado !== j.actualizado) { guardadas[j.clave] = { actualizado: j.actualizado, secciones: j.paquete.secciones, eje: j.paquete.eje }; cambio = true; }
+  for (const j of lista) if (j.paquete && guardadas[j.clave]?.actualizado !== j.actualizado) { guardadas[j.clave] = delPaquete(j, j.paquete); cambio = true; }
   for (const k of Object.keys(guardadas)) if (!lista.some((j) => j.clave === k)) { delete guardadas[k]; cambio = true; }
   if (cambio) await kv.set('secc:' + id, guardadas);
   if (S.actual !== id) return;
   S.secCache = guardadas;
-  dibujarPropuesta();
+  conPropuesta();
   refrescarFichaSecciones();
   if (!p.url || !navigator.onLine || !autorizado()) return;
   for (const j of lista) {
-    if (guardadas[j.clave] && guardadas[j.clave].actualizado === j.actualizado) continue;
+    if (guardadas[j.clave]?.actualizado === j.actualizado && (j.fuente !== 'PROPUESTA' || guardadas[j.clave].v === 2)) continue;
     try {
       const r = await A().llamar('secciones', { clave: j.clave });
       if (S.actual !== id) return;
       const paq = JSON.parse(r.datos);
-      guardadas[j.clave] = { actualizado: j.actualizado, secciones: paq.secciones, eje: paq.eje };
+      guardadas[j.clave] = delPaquete(j, paq);
       await kv.set('secc:' + id, guardadas);
       S.secCache = guardadas;
-      if (j.fuente === 'PROPUESTA') dibujarPropuesta();
+      if (j.fuente === 'PROPUESTA') conPropuesta();
       refrescarFichaSecciones();
     } catch (e) { if (!(await manejarAcceso(e))) refrescarFichaSecciones('No se pudieron descargar las secciones: ' + e.message); return; }
   }
@@ -589,6 +605,8 @@ function ejeProp(j) {
   if (!ejesProp.has(k)) ejesProp.set(k, new Eje(g.eje, S.eje.zona, S.eje.sur));
   return ejesProp.get(k);
 }
+// al llegar la propuesta: sus obras de arte fijan dónde cruzan las del mapa (ver obraDe), así que se redibujan
+const conPropuesta = () => (S.elementos.some(obraDe) ? dibujarProyecto() : dibujarPropuesta());
 const juegosProp = () => S.secJuegos.filter((j) => j.fuente === 'PROPUESTA' && ejeProp(j));
 
 function dibujarPropuesta() {
@@ -603,7 +621,47 @@ function dibujarPropuesta() {
     for (const { m, valor } of ej.rotulos(500)) {
       L.marker(ej.puntoLatLon(m), { icon: L.divIcon({ className: 'prop-km', html: `<div class="etq-prop">P ${fmtProg(valor)}</div>`, iconSize: null, iconAnchor: [-6, -6] }), interactive: false }).addTo(G.prop);
     }
+    const { curvas = [], obras = [] } = S.secCache[j.clave];
+    // curvas: rótulo en el centro del arco, solo de cerca; en rojo las de velocidad señalizada menor a 30 km/h
+    for (const k of curvas) {
+      L.marker(ej.puntoLatLon((k.pc + k.pt) / 2), { pane: 'rotProp', icon: L.divIcon({ className: 'prop-curva', html: `<div class="etq-prop-curva${k.v < 30 ? ' lenta' : ''}">${esc(k.n)} R${+k.R.toFixed(1)}${k.v < 30 ? ` · ${k.v} km/h` : ''}</div>`, iconSize: null, iconAnchor: [-4, 22] }), interactive: false }).addTo(G.prop);
+    }
+    // obras de arte del diseño: el punto del cruce y su código; al tocarlo, sus datos
+    for (const o of obras) {
+      const pt = utmALatLon(o.E, o.N, S.eje.zona, S.eje.sur), abrir = () => popupObra(o);
+      L.circleMarker(pt, { pane: 'ejeProp', radius: 5, color: '#fff', weight: 2, fillColor: COLOR_PROP, fillOpacity: 1 }).bindPopup(abrir, POPUP).addTo(G.prop);
+      L.marker(pt, { pane: 'rotProp', icon: L.divIcon({ className: 'prop-obra', html: `<div class="etq-prop-obra">${esc(o.q)}</div>`, iconSize: null, iconAnchor: [-18, 8] }), title: `${o.q} · ${o.desc}` }).bindPopup(abrir, POPUP).addTo(G.prop);
+    }
   }
+}
+
+// Obra de arte del diseño que corresponde a un elemento de la app: el cruce está sobre el eje propuesto, no sobre el
+// vigente. Solo si el elemento ya se reubicó frente a ese cruce (a menos de 15 m)
+function obraDe(e) {
+  if (!S.eje || e.estado === 'ANULADO') return null;
+  for (const j of S.secJuegos) {
+    const o = j.fuente === 'PROPUESTA' && S.secCache[j.clave]?.obras?.find((x) => x.elem === e.codigo);
+    if (o) return Math.abs(S.eje.ubicar(o.E, o.N, e.ini).prog - e.ini) <= 15 ? o : null;
+  }
+  return null;
+}
+
+// Datos de una obra de arte del diseño: cauce, rasante y altura entre los dos
+const alturaObra = (o) => {
+  const h = o.rasante - o.cauce;
+  if (o.cond === 'En corte') return { txt: `La rasante va en corte, ${Math.abs(h).toFixed(2)} m ${h < 0 ? 'bajo' : 'sobre'} el cauce`, mal: false };
+  return { txt: `${h.toFixed(2)} m (mínima ${o.hmin.toFixed(2)} m)${o.cond === 'Cumple' ? '' : ' · <b>le falta altura</b>'}`, mal: o.cond !== 'Cumple' };
+};
+function popupObra(o) {
+  const d = document.createElement('div'), a = alturaObra(o), e = S.elementos.find((x) => x.codigo === o.elem);
+  const v = S.eje.ubicar(o.E, o.N, S.eje.medida(o.p));
+  d.innerHTML = `<h3>${esc(o.q)} · ${esc(o.desc)}</h3><b>Km ${fmtProg(o.p, 2)}</b> de la propuesta<br><span class="ayuda">frente al Km ${fmtKm(v.prog)} del replanteo vigente</span>
+    <table class="tabla" style="margin-top:6px"><tr><td>Cauce</td><td>${o.cauce.toFixed(2)}</td></tr><tr><td>Rasante</td><td>${o.rasante.toFixed(2)}</td></tr>
+    <tr><td>Del cauce a la rasante</td><td style="white-space:normal${a.mal ? ';color:var(--mal)' : ''}">${a.txt}</td></tr>${e ? `<tr><td>En la app</td><td>${esc(e.codigo)}</td></tr>` : ''}</table>
+    <div class="fila" style="margin-top:8px"><button class="btn primario crece" data-a="obs">＋ Observación</button><button class="btn crece" data-a="ficha">Ficha Km</button></div>`;
+  d.querySelector('[data-a="obs"]').onclick = () => { mapa.closePopup(); abrirObs(null, { elemento: e?.codigo || '', prog: v.prog, off: v.off, fuente: 'Obra de la propuesta' }); };
+  d.querySelector('[data-a="ficha"]').onclick = () => { mapa.closePopup(); S.vistaSec = 'prop'; fichaProgresiva(v.prog); };
+  return d;
 }
 
 // Sección de la propuesta frente a la medida «prog» del eje vigente: el punto del eje vigente se proyecta sobre el eje
@@ -614,7 +672,8 @@ function propuestaEn(prog) {
   let mejor = null;
   for (const j of juegosProp()) {
     const ej = ejeProp(j), u = ej.ubicar(E, N, S.eje.mostrar(prog));
-    if (u.dist > 40) continue;
+    // más allá de los extremos de la propuesta la proyección cae siempre en la punta: ahí ya no hay propuesta
+    if (u.dist > 40 || (u.dist > 1 && (u.prog <= ej.inicio + 0.01 || u.prog >= ej.fin - 0.01))) continue;
     const a = S.secCache[j.clave].secciones;
     let lo = 0, hi = a.length - 1;
     while (lo < hi) { const m = (lo + hi) >> 1; if (a[m].p < u.prog) lo = m + 1; else hi = m; }
@@ -628,7 +687,8 @@ function propuestaEn(prog) {
 }
 
 // Perfil longitudinal corto (±150 m) con el terreno y las rasantes; escala vertical exagerada para que se lea
-function svgPerfil(series, centro, ancho = 300) {
+// marcas = [{ x, t, color }]: verticales rotuladas (PIV, obras de arte)
+function svgPerfil(series, centro, ancho = 300, marcas = []) {
   const x0 = centro - ancho / 2, x1 = centro + ancho / 2;
   const ss = series.map((s) => ({ ...s, pts: s.pts.filter(([x, z]) => z != null && x >= x0 && x <= x1).sort((a, b) => a[0] - b[0]) })).filter((s) => s.pts.length > 1);
   const zs = ss.flatMap((s) => s.pts.map((q) => q[1]));
@@ -643,9 +703,100 @@ function svgPerfil(series, centro, ancho = 300) {
   for (let z = z0; z <= z1 + 1e-6; z += paso) o.push(`<line x1="${ml}" x2="${W - mr}" y1="${Y(z)}" y2="${Y(z)}" stroke="#e3e7eb"/><text x="${ml - 4}" y="${(+Y(z) + 4).toFixed(1)}" text-anchor="end" fill="#555">${z.toFixed(0)}</text>`);
   for (let x = Math.ceil(x0 / 50) * 50; x <= x1; x += 50) o.push(`<line x1="${X(x)}" x2="${X(x)}" y1="${mt}" y2="${H - mb}" stroke="#e3e7eb"/><text x="${X(x)}" y="${H - 6}" text-anchor="middle" fill="#555">${fmtProg(x)}</text>`);
   o.push(`<line x1="${X(centro)}" x2="${X(centro)}" y1="${mt}" y2="${H - mb}" stroke="#ffb300" stroke-width="2"/>`);
+  marcas.filter((m) => m.x > x0 && m.x < x1).forEach((m, k) => o.push(`<line x1="${X(m.x)}" x2="${X(m.x)}" y1="${mt}" y2="${H - mb}" stroke="${m.color}" stroke-dasharray="3 3"/>`,
+    `<text x="${(+X(m.x) + 3).toFixed(1)}" y="${mt + 12 + (k % 3) * 12}" fill="${m.color}" font-weight="700" stroke="#fff" stroke-width="3" paint-order="stroke">${esc(m.t)}</text>`));
   for (const s of ss) o.push(`<polyline fill="none" stroke="${s.color}" stroke-width="${s.grosor || 2}"${s.raya ? ` stroke-dasharray="${s.raya}"` : ''} stroke-linejoin="round" points="${s.pts.map(([x, z]) => `${X(x)},${Y(z)}`).join(' ')}"/>`);
   o.push('</svg>');
   return o.join('');
+}
+
+// Rasantes del replanteo llevadas a las progresivas de la propuesta: cada sección del replanteo se proyecta sobre el eje
+// propuesto (cerca de su progresiva, para no saltar a otra curva). pv0 y pv1: progresivas vigentes
+function rasanteReplanteo(ej, pv0, pv1) {
+  const pts = [];
+  for (const jr of S.secJuegos.filter((x) => x.fuente === 'REPLANTEO')) {
+    for (const q of S.secCache[jr.clave]?.secciones || []) {
+      if (q.rs == null || q.p < pv0 || q.p > pv1) continue;
+      const [E, N] = S.eje.punto(S.eje.medida(q.p)), u = ej.ubicar(E, N, q.p);
+      if (u.dist <= 40 && u.prog > ej.inicio && u.prog < ej.fin) pts.push([u.prog, q.rs]);
+    }
+  }
+  return pts.sort((a, b) => a[0] - b[0]);
+}
+
+// Perfil longitudinal completo de la propuesta, para el visor: terreno y rasante en su eje, la rasante del replanteo,
+// los PIV con sus pendientes, las obras de arte, las curvas horizontales y las cotas cada 100 m. Vertical × 10
+function svgPerfilCompleto(j) {
+  const g = S.secCache[j.clave], ej = ejeProp(j), K = 10, secs = g.secciones.filter((q) => q.rs != null);
+  const { curvas = [], obras = [], perfil: piv = [] } = g;
+  const p0 = Math.floor(secs[0].p / 100) * 100, p1 = Math.ceil(secs.at(-1).p / 100) * 100;
+  const rep = rasanteReplanteo(ej, p0 - 100, p1 + 250);
+  const zs = secs.flatMap((q) => [q.rs, q.ct ?? q.rs]).concat(rep.map((q) => q[1]), piv.map((q) => q.z));
+  const z0 = Math.floor(Math.min(...zs) / 5) * 5 - 5, z1 = Math.ceil(Math.max(...zs) / 5) * 5 + 15;
+  const ml = 90, mt = 20, banda = 190, W = p1 - p0 + ml + 40, H = (z1 - z0) * K + mt + banda;
+  const X = (p) => +(p - p0 + ml).toFixed(1), Y = (z) => +((z1 - z) * K + mt).toFixed(1), yb = Y(z0);
+  const txt = (x, y, t, { c = '#1a1a1a', a = 'middle', s = 20, b = 400, giro = 0 } = {}) => `<text x="${x}" y="${(+y).toFixed(1)}" font-size="${s}" fill="${c}" text-anchor="${a}" font-weight="${b}" stroke="#fff" stroke-width="4" paint-order="stroke"${giro ? ` transform="rotate(${giro} ${x} ${(+y).toFixed(1)})"` : ''}>${t}</text>`;
+  const linea = (pts, c, w, raya = '') => `<polyline fill="none" stroke="${c}" stroke-width="${w}" vector-effect="non-scaling-stroke"${raya ? ` stroke-dasharray="${raya}"` : ''} points="${pts.map(([p, z]) => `${X(p)},${Y(z)}`).join(' ')}"/>`;
+  const cota = (p, k) => {
+    const i = Math.max(secs.findIndex((q) => q.p >= p), 0), b = secs[i], a = secs[Math.max(i - 1, 0)];
+    return b.p === a.p ? b[k] : a[k] + ((b[k] - a[k]) * (p - a.p)) / (b.p - a.p);
+  };
+  const o = [`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H.toFixed(0)}" width="${W}" height="${H.toFixed(0)}" font-family="Arial, Helvetica, sans-serif"><rect width="100%" height="100%" fill="#fff"/>`];
+  for (let z = z0; z <= z1; z += 5) {
+    o.push(`<line x1="${ml}" x2="${W - 40}" y1="${Y(z)}" y2="${Y(z)}" stroke="${z % 10 ? '#eceff1' : '#cfd8dc'}" stroke-width="1"/>`);
+    if (z % 10 === 0) for (let p = p0; p < p1; p += 500) o.push(txt(X(p) - 6, Y(z) + 7, z.toFixed(0), { a: 'end', c: '#607d8b', s: 18 }));
+  }
+  for (let p = p0; p <= p1; p += 100) {
+    o.push(`<line x1="${X(p)}" x2="${X(p)}" y1="${mt}" y2="${yb + 96}" stroke="#cfd8dc" stroke-width="1"/>`, txt(X(p), yb + 28, fmtProg(p), { b: 700 }));
+    // la progresiva se repite cada 20 m de altura: así se ve también al acercarse a un tramo
+    for (let z = Math.ceil(z0 / 20) * 20 + 10; z < z1; z += 20) if (p % 500) o.push(txt(X(p), Y(z) - 4, fmtProg(p), { c: '#90a4ae', s: 15 }));
+    if (p < secs[0].p - 1 || p > secs.at(-1).p) continue;
+    o.push(txt(X(p), yb + 58, cota(p, 'rs').toFixed(2), { c: COLOR_PROP }));
+    const ct = cota(p, 'ct');
+    if (Number.isFinite(ct)) o.push(txt(X(p), yb + 86, ct.toFixed(2), { c: '#c0471c' }));
+  }
+  o.push(txt(4, yb + 58, 'Rasante', { a: 'start', c: COLOR_PROP, s: 14, b: 700 }), txt(4, yb + 86, 'Terreno', { a: 'start', c: '#c0471c', s: 14, b: 700 }), txt(4, yb + 142, 'Curvas', { a: 'start', s: 14, b: 700 }));
+  // curvas: hacia arriba las de la izquierda y hacia abajo las de la derecha, como la banda de alineamiento de los planos
+  for (const k of curvas) {
+    const y = yb + 138, d = k.izq ? -16 : 16, c = k.v < 30 ? '#c62828' : '#37474f';
+    o.push(`<polyline fill="none" stroke="${c}" stroke-width="3" points="${X(k.pc - k.ls)},${y} ${X(k.pc)},${y + d} ${X(k.pt)},${y + d} ${X(k.pt + k.ls)},${y}"/>`,
+      txt(X((k.pc + k.pt) / 2), y + (k.izq ? -20 : 32), `${esc(k.n)} R${Math.round(k.R)}`, { s: 13, c }));
+  }
+  o.push(linea(secs.filter((q) => q.ct != null).map((q) => [q.p, q.ct]), '#c0471c', 1.5, '6 3'));
+  if (rep.length > 1) o.push(linea(rep, colorFuente('REPLANTEO'), 1.8, '8 4'));
+  o.push(linea(secs.map((q) => [q.p, q.rs]), COLOR_PROP, 2.5));
+  for (const q of obras) {
+    const c = alturaObra(q).mal ? '#c62828' : '#2962ff', desde = Math.min(Math.max(Y(q.cauce), Y(q.rasante)) + 330, yb - 10);
+    o.push(`<line x1="${X(q.p)}" x2="${X(q.p)}" y1="${Y(q.rasante)}" y2="${yb}" stroke="${c}" stroke-width="1.2" stroke-dasharray="4 4"/><circle cx="${X(q.p)}" cy="${Y(q.cauce)}" r="6" fill="${c}" stroke="#fff" stroke-width="2"/>`,
+      txt(X(q.p) - 5, desde, `${esc(q.q)} · ${fmtProg(q.p, 2)} · ${esc(q.desc.replace(/^Alcantarilla (TMC )?/, ''))}`, { s: 15, b: 700, c, a: 'start', giro: -90 }));
+  }
+  let alto = false;
+  piv.forEach((q, i) => {
+    // convexa: rótulo arriba; cóncava: abajo; si el PIV anterior está pegado, más lejos para que no se encimen
+    const conv = q.g2 < q.g1, y = Y(q.z);
+    alto = !alto && i > 0 && q.p - piv[i - 1].p < 95 && conv === piv[i - 1].g2 < piv[i - 1].g1;
+    const dy = (conv ? -58 : 62) + (alto ? (conv ? -52 : 40) : 0);
+    o.push(`<circle cx="${X(q.p)}" cy="${y}" r="5" fill="#fff" stroke="#1565c0" stroke-width="2"/><line x1="${X(q.p)}" x2="${X(q.p)}" y1="${y + (conv ? -6 : 6)}" y2="${(y + dy * 0.6).toFixed(1)}" stroke="#1565c0" stroke-width="1"/>`,
+      txt(X(q.p), y + dy, fmtProg(q.p, 2), { s: 14, c: '#1565c0', b: 700 }), txt(X(q.p), y + dy + 16, `${q.z.toFixed(2)}${q.L ? ` · L ${q.L}` : ''}`, { s: 14, c: '#1565c0' }));
+    const sig = piv[i + 1];
+    if (sig && sig.p - q.p > 45) o.push(txt(X((q.p + sig.p) / 2), Y((q.z + sig.z) / 2) - 10, `${q.g2 > 0 ? '+' : '−'}${Math.abs(q.g2).toFixed(2)} %`, { s: 16, b: 700, c: '#1565c0', giro: +(-Math.atan((q.g2 / 100) * K) * 180 / Math.PI).toFixed(1) }));
+  });
+  o.push('</svg>');
+  const enfoques = {};
+  for (let p = p0; p < p1; p += 500) {
+    // cada tramo de 500 m, encuadrado en sus cotas (la banda de cotas y curvas se ve bajando o en «Todo el perfil»)
+    const zt = secs.filter((q) => q.p >= p - 20 && q.p <= p + 520).flatMap((q) => [q.rs, q.ct ?? q.rs]);
+    if (zt.length) enfoques[fmtProg(p)] = [X(p) - 45, Y(Math.max(...zt) + 9), 590, (Math.max(...zt) - Math.min(...zt) + 20) * K];
+  }
+  return { svg: o.join(''), enfoques };
+}
+function verPerfilCompleto(j, p = null) {
+  try {
+    const { svg, enfoques } = svgPerfilCompleto(j), ej = ejeProp(j);
+    const k = p == null ? '' : fmtProg(Math.floor(Math.min(Math.max(p, ej.inicio), ej.fin - 1) / 500) * 500);
+    abrirVisor({ titulo: 'Perfil longitudinal · propuesta', svg, enfoques, inicial: enfoques[k] ? k : '', textoTodo: 'Todo el perfil',
+      nota: 'Naranja: rasante de la propuesta · marrón: terreno · verde: rasante del replanteo · azul: PIV y obras de arte (en rojo, la obra a la que le falta altura y la curva de 25 km/h). Vertical × 10.' });
+  } catch (e) { mostrarAviso('No se pudo abrir el perfil: ' + e.message); }
 }
 
 // Ficha: la sección de la propuesta, su perfil (±150 m) y la comparación con el replanteo vigente en ese punto
@@ -668,28 +819,28 @@ function pintarPropuesta(c, prop, selector) {
   const sg = (x, d = 2) => `${x >= 0 ? '+' : '−'}${Math.abs(x).toFixed(d)}`;
   // perfil: terreno y rasante de la propuesta, y la rasante del replanteo llevada a las progresivas de la propuesta
   const cerca = secs.filter((q) => Math.abs(q.p - s.p) <= 160);
-  const repPts = [];
-  for (const jr of S.secJuegos.filter((x) => x.fuente === 'REPLANTEO')) {
-    const pv = S.eje.mostrar(v.prog);
-    for (const q of S.secCache[jr.clave]?.secciones || []) {
-      if (Math.abs(q.p - pv) > 200 || q.rs == null) continue;
-      const [E2, N2] = S.eje.punto(S.eje.medida(q.p)), u = ej.ubicar(E2, N2, s.p);
-      if (u.dist <= 40 && Math.abs(u.prog - s.p) <= 160) repPts.push([u.prog, q.rs]);
-    }
-  }
+  const pv = S.eje.mostrar(v.prog), repPts = rasanteReplanteo(ej, pv - 200, pv + 200).filter((q) => Math.abs(q[0] - s.p) <= 160);
+  // curva horizontal (con sus espirales), curva vertical y obra de arte de la propuesta en esta progresiva
+  const { curvas = [], perfil: piv = [], obras = [] } = S.secCache[juego.clave];
+  const kh = curvas.find((k) => s.p >= k.pc - k.ls && s.p <= k.pt + k.ls), kv2 = piv.find((q) => q.L && Math.abs(q.p - s.p) <= q.L / 2);
+  const oa = obras.map((o) => ({ o, d: o.p - s.p })).filter((x) => Math.abs(x.d) <= 60).sort((x, y) => Math.abs(x.d) - Math.abs(y.d))[0];
+  const marcas = [...piv.map((q) => ({ x: q.p, t: `PIV ${fmtProg(q.p)}`, color: '#1565c0' })), ...obras.map((o) => ({ x: o.p, t: o.q, color: '#2962ff' }))].sort((x, y) => x.x - y.x);
   const perfil = svgPerfil([
     { pts: cerca.map((q) => [q.p, q.ct]), color: '#c0471c', raya: '5 3', grosor: 1.5 },
     { pts: repPts, color: colorFuente('REPLANTEO'), raya: '7 4', grosor: 1.8 },
     { pts: cerca.map((q) => [q.p, q.rs]), color: COLOR_PROP, grosor: 2.5 },
-  ], s.p);
+  ], s.p, 300, marcas);
   c.innerHTML = `${selector}
     <button class="lam-ver trans-ver"><span class="trans-img"><img src="${S.transURL}" alt="Sección de la propuesta Km ${fmtProg(s.p, 2)}"></span>
       <span class="lam-pie"><span>Propuesta Km ${fmtProg(s.p)} · frente al Km ${fmtKm(v.prog)} vigente</span><b>⤢ Ampliar</b></span></button>
     <div class="trans-ley"><span><i class="raya" style="border-color:#c0471c"></i>Terreno</span><span><i class="linea" style="border-color:#c800c8"></i>Cuneta y talud</span>
-      <span><i class="paquete"></i>Paquete</span><span><i class="h-corte"></i>Corte</span><span><i class="h-relleno"></i>Relleno</span></div>
-    <p class="aviso-sec">Propuesta de diseño de la supervisión (DG-2018), solo para comparar: no reemplaza el replanteo vigente del contratista.</p>
+      <span><i class="paquete"></i>Paquete</span><span><i class="h-corte"></i>Corte</span><span><i class="h-relleno"></i>Relleno</span>${s.esc ? '<span><i class="raya" style="border-color:#5d4037"></i>Escalones</span>' : ''}</div>
+    <p class="aviso-sec">${esc(juego.descripcion || 'Propuesta de diseño de la supervisión (DG-2018)')}. El replanteo del contratista sigue como eje vigente, para comparar en campo.</p>
     <table class="tabla">
       <tr><td>Eje propuesto</td><td>${v.dist < 0.5 ? 'Sobre el eje vigente' : `${v.dist.toFixed(1)} m a la ${v.off < 0 ? 'izquierda (LI)' : 'derecha (LD)'} del eje vigente`}<br><span class="s">Km ${fmtProg(s.p, 2)} de la propuesta = Km ${fmtKm(v.prog, 2)} vigente</span></td></tr>
+      ${oa ? `<tr><td>Obra de arte ${esc(oa.o.q)}</td><td style="white-space:normal">${esc(oa.o.desc)}<br><span class="s">${Math.abs(oa.d) < 1 ? 'aquí' : `a ${Math.abs(Math.round(oa.d))} m ${oa.d > 0 ? 'adelante' : 'atrás'}`} · cauce ${oa.o.cauce.toFixed(2)} · rasante ${oa.o.rasante.toFixed(2)}<br>${alturaObra(oa.o).txt}</span></td></tr>` : ''}
+      ${curvas.length ? `<tr><td>Curva horizontal</td><td>${kh ? `${esc(kh.n)} a la ${kh.izq ? 'izquierda' : 'derecha'} · R ${m2(kh.R)}${kh.v < 30 ? ` · <b>${kh.v} km/h</b>` : ''}<br><span class="s">peralte ${(+kh.e).toFixed(1)} % · sobreancho ${m2(kh.sa)}${kh.ls ? ` · espiral ${m2(kh.ls)}` : ''}<br>PC ${fmtProg(kh.pc, 2)} · PT ${fmtProg(kh.pt, 2)}</span>` : 'En tangente'}</td></tr>` : ''}
+      ${piv.length ? `<tr><td>Curva vertical</td><td>${kv2 ? `${kv2.g2 < kv2.g1 ? 'Convexa' : 'Cóncava'} · L ${m2(kv2.L)}<br><span class="s">PIV ${fmtProg(kv2.p, 2)} · cota ${kv2.z.toFixed(3)}<br>de ${sg(kv2.g1)} % a ${sg(kv2.g2)} %</span>` : 'Pendiente uniforme'}</td></tr>` : ''}
       <tr><td>Tipo de sección</td><td>${tipo === 'a nivel' ? 'A nivel' : tipo.charAt(0).toUpperCase() + tipo.slice(1)}</td></tr>
       ${pf ? `<tr><td>Plataforma (carpeta)</td><td>${pf.ancho.toFixed(2)} m<br><span class="s">LI ${Math.abs(pf.xL).toFixed(2)} · LD ${pf.xR.toFixed(2)} m</span></td></tr>
       <tr><td>Pendiente transversal</td><td>LI ${pf.pL == null ? '—' : sg(pf.pL, 1) + ' %'} · LD ${pf.pR == null ? '—' : sg(pf.pR, 1) + ' %'}<br><span class="s">− baja hacia el borde</span></td></tr>` : ''}
@@ -703,8 +854,10 @@ function pintarPropuesta(c, prop, selector) {
     </table>
     ${perfil ? `<h4 class="perfil-t">Perfil longitudinal de la propuesta (±150 m)</h4><div class="perfil-prop">${perfil}</div>
     <div class="trans-ley"><span><i class="raya" style="border-color:#c0471c"></i>Terreno (eje propuesto)</span><span><i class="linea" style="border-color:${COLOR_PROP};border-top-width:2.5px"></i>Rasante propuesta</span>${repPts.length ? `<span><i class="raya" style="border-color:${colorFuente('REPLANTEO')}"></i>Rasante del replanteo</span>` : ''}</div>
-    <p class="ayuda">Escala vertical exagerada. La línea amarilla es esta progresiva.</p>` : ''}
+    <p class="ayuda">Escala vertical exagerada. La línea amarilla es esta progresiva.</p>
+    <button class="btn" id="fk-perfil" style="width:100%;margin-bottom:8px">📈 Ver el perfil completo</button>` : ''}
     <p class="ayuda">Fuente: ${esc(juego.documento || juego.descripcion || 'Propuesta de la supervisión')}.</p>`;
+  c.querySelector('#fk-perfil')?.addEventListener('click', () => verPerfilCompleto(juego, s.p));
   c.querySelector('.trans-ver').onclick = () => {
     try { abrirVisor({ titulo: `Propuesta · Km ${fmtProg(s.p)}`, svg, enfoques: {}, inicial: '', textoTodo: 'Sección completa' }); }
     catch (e) { mostrarAviso('No se pudo abrir la sección: ' + e.message); }
@@ -762,7 +915,7 @@ function pintarTransversal(error = '') {
   // donde hay propuesta de la supervisión, dos botones: la sección vigente o la de la propuesta
   const prop = propuestaEn(prog);
   const selector = prop ? `<div class="chips vista-sec"><button data-vista="" class="${S.vistaSec === 'prop' ? '' : 'sel'}">Replanteo vigente</button>
-    <button data-vista="prop" class="${S.vistaSec === 'prop' ? 'sel' : ''}"><i class="punto-color" style="background:${COLOR_PROP}"></i>Propuesta DG-2018</button></div>` : '';
+    <button data-vista="prop" class="${S.vistaSec === 'prop' ? 'sel' : ''}"><i class="punto-color" style="background:${COLOR_PROP}"></i>Propuesta</button></div>` : '';
   const enlazar = () => c.querySelectorAll('[data-vista]').forEach((b) => b.onclick = () => { S.vistaSec = b.dataset.vista; refrescarFichaSecciones(); });
   if (prop && S.vistaSec === 'prop') { pintarPropuesta(c, prop, selector); enlazar(); return; }
   const cerca = seccionesEn(prog);
@@ -977,21 +1130,23 @@ function popupElemento(e, delExp = false) {
     NUEVO: 'No está en el expediente (agregado en el replanteo o en obra).',
     'SIN CAMBIO': 'Como en el expediente.',
   }[sit];
-  const obsEl = S.obs.filter((o) => o.elemento === e.codigo && o.estado !== 'ANULADA');
+  const obsEl = S.obs.filter((o) => o.elemento === e.codigo && o.estado !== 'ANULADA'), obra = obraDe(e);
   d.innerHTML = `<h3>${esc(e.codigo)}</h3>${esc(e.desc)}<br>
-    <b>Km ${fmtKmUbic(e.ini, e.fin)}</b>${lado}${delExp ? '<br><span class="ayuda">Este punto es su ubicación en el expediente.</span>' : ''}
+    <b>Km ${fmtKmUbic(e.ini, e.fin)}</b>${obra ? ` <span class="ayuda">del replanteo</span><br><b style="color:${COLOR_PROP}">Km ${fmtProg(obra.p, 2)}</b> <span class="ayuda">de la propuesta (${esc(obra.q)})</span>` : ''}${lado}${delExp ? '<br><span class="ayuda">Este punto es su ubicación en el expediente.</span>' : ''}
     <div style="margin-top:6px"><span class="etq-sit">${distintivo(SITUACION[sit], 'linea')}${SITUACION[sit].nombre}</span><br><span class="ayuda">${detalle}</span></div>
     <div style="margin-top:4px">Seguimiento: <span class="etq-sit">${distintivo(SEGUIMIENTO[seg], 'seg linea')}<b>${SEGUIMIENTO[seg].nombre}</b></span>${e.pendiente ? ' <span class="etq pend">por enviar</span>' : ''}</div>
     ${e.obs ? `<p class="ayuda">${esc(e.obs)}</p>` : ''}
     ${e.documento ? `<span class="ayuda">Según: <b>${esc(e.documento)}</b></span><br>` : ''}
     ${e.actualizadoPor ? `<span class="ayuda">Último cambio: ${esc(e.actualizadoPor)}${e.actualizado ? ' · ' + fechaCorta(e.actualizado) : ''}</span>` : ''}
     ${obsEl.length ? `<div style="margin-top:6px"><b>Observaciones de campo (${obsEl.length})</b>${obsEl.slice(0, 4).map((o) => `<button class="item" data-o="${esc(o.id)}" style="padding:6px 8px">
-      <span><span class="t">${esc(o.categoria)} · ${fechaCorta(o.fecha)}</span><br><span class="s">${esc((o.texto || '').slice(0, 60))}</span></span>
+      <span><span class="t">${esc(o.categoria)} · ${fechaCorta(o.fecha)}</span> ${etqEtapa(o)}<br><span class="s">${esc((o.texto || '').slice(0, 60))}</span></span>
       <span class="der"><span class="etq ${o.estado === 'LEVANTADA' ? 'ok' : 'mal'}">${esc(o.estado)}</span></span></button>`).join('')}</div>` : ''}
     <div class="fila" style="margin-top:8px"><button class="btn primario crece" data-a="obs">＋ Observación</button><button class="btn crece" data-a="ficha">Ficha Km</button></div>
     ${editar || proyActual()?.url ? `<div class="fila" style="margin-top:6px">${editar ? '<button class="btn crece" data-a="editar" title="Seguimiento, mover, cambiar o anular">✎ Seguimiento</button>' : ''}
       ${proyActual()?.url ? '<button class="btn crece" data-a="hist">🕘 Historial</button>' : ''}</div>` : ''}`;
-  d.querySelector('[data-a="obs"]').onclick = () => { mapa.closePopup(); abrirObs(null, { elemento: e.codigo, prog: e.ini, off: offLado(e.lado), fuente: 'Elemento' }); };
+  // la de una obra de arte del diseño se ubica en su cruce, no en el eje vigente
+  const v = obra ? S.eje.ubicar(obra.E, obra.N, e.ini) : { prog: e.ini, off: offLado(e.lado) };
+  d.querySelector('[data-a="obs"]').onclick = () => { mapa.closePopup(); abrirObs(null, { elemento: e.codigo, prog: v.prog, off: v.off, fuente: 'Elemento' }); };
   d.querySelector('[data-a="ficha"]').onclick = () => { mapa.closePopup(); fichaProgresiva(e.ini); };
   d.querySelector('[data-a="editar"]')?.addEventListener('click', () => { mapa.closePopup(); editarElemento(e); });
   d.querySelector('[data-a="hist"]')?.addEventListener('click', () => { mapa.closePopup(); verHistorialElem(e); });
@@ -1252,17 +1407,26 @@ async function verHistorialElem(e) {
 function dibujarObs() {
   G.obs.clearLayers();
   for (const o of S.obs) {
-    if (o.lat == null || o.estado === 'ANULADA') continue;
+    if (o.lat == null || o.estado === 'ANULADA' || !enEtapa(o)) continue;
     const color = o.estado === 'LEVANTADA' ? '#2e7d32' : o.estado === 'EN PROCESO' ? '#1565c0' : '#e65100';
-    L.marker([o.lat, o.lon], { icon: L.divIcon({ className: '', html: `<div class="pin-obs" style="background:${color}"><span>!</span></div>`, iconSize: [26, 26], iconAnchor: [13, 26], popupAnchor: [0, -26] }) })
+    L.marker([o.lat, o.lon], { icon: L.divIcon({ className: '', html: `<div class="pin-obs ${etapaDe(o).toLowerCase()}" style="background:${color}"><span>${ETAPAS[etapaDe(o)].letra}</span></div>`, iconSize: [26, 26], iconAnchor: [13, 26], popupAnchor: [0, -26] }) })
       .bindPopup(() => {
         const d = document.createElement('div');
-        d.innerHTML = `<h3>${esc(o.categoria)} · Km ${fmtKm(mObs(o))}</h3>${esc(o.texto).slice(0, 160)}<br><span class="ayuda">${esc(o.usuario)} · ${new Date(o.fecha).toLocaleString('es-PE')}</span><button class="btn">Ver / editar</button>`;
+        d.innerHTML = `<h3>${esc(o.categoria)} · Km ${fmtKm(mObs(o))}</h3>${etqEtapa(o)} <span class="etq ${o.estado === 'LEVANTADA' ? 'ok' : 'mal'}">${esc(o.estado)}</span><br>${esc((o.texto || '').slice(0, 160))}<br><span class="ayuda">${esc(o.usuario)} · ${new Date(o.fecha).toLocaleString('es-PE')}</span><button class="btn">Ver / editar</button>`;
         d.querySelector('button').onclick = () => { mapa.closePopup(); abrirObs(o.id); };
         return d;
       }, POPUP).addTo(G.obs);
   }
 }
+
+// Filtro por etapa (Todas / Propuesta / Ejecución): el mismo en el mapa, la lista y la ficha.
+// Al abrir la app se vuelve a ver todo, para que nadie crea que faltan observaciones
+const chipsEtapa = (lista) => `<div class="chips vista-sec etapas">${[['', 'Todas'], ...Object.entries(ETAPAS).map(([k, v]) => [k, v.corto])].map(([k, t]) =>
+  `<button data-etapa="${k}" class="${S.etapaVer === k ? 'sel' : ''}">${t} (${k ? lista.filter((o) => etapaDe(o) === k).length : lista.length})</button>`).join('')}</div>`;
+const alElegirEtapa = (c, despues) => c.querySelectorAll('.etapas [data-etapa]').forEach((b) => b.onclick = () => {
+  S.etapaVer = b.dataset.etapa;
+  dibujarObs(); despues();
+});
 
 const imagenDe = (src) => { const i = new Image(); i.src = src; return i; };
 const listo = (img) => (img?.complete && img.naturalWidth ? img : null);
@@ -1665,6 +1829,7 @@ async function abrirProyecto(id) {
   // solicitud aún pendiente: se pregunta al servidor si ya fue autorizada
   if (p.url && S.sesion.estado !== 'AUTORIZADO' && !(await comprobarAcceso())) return;
   S.obs = await obsDB.todas(id);
+  S.etapaVer = '';
   S.elemPend = (await kv.get('elem_pend:' + id)) || [];
   // los metrados y valorizaciones de la versión 4 ya no son de esta app: su copia (con montos) se borra del teléfono
   kv.del('met:' + id).catch(() => {});
@@ -1941,7 +2106,7 @@ function menu() {
     ${admin ? `<button data-a="usuarios"><span class="ic">👥</span>Usuarios y permisos${S.pendientes ? `<span class="nota" style="color:var(--mal);font-weight:700">${S.pendientes} por autorizar</span>` : ''}</button>
     <button data-a="datos"><span class="ic">🛠️</span>Datos del proyecto<span class="nota">eje, elementos, logo</span></button>` : ''}
     <button data-a="nuevaobs"><span class="ic">＋</span>Nueva observación<span class="nota">con fotos</span></button>
-    <button data-a="obs"><span class="ic">📝</span>Observaciones<span class="nota">${S.obs.filter((o) => o.estado !== 'ANULADA').length}${pend ? ` · ${pend} por enviar` : ''}</span></button>
+    <button data-a="obs"><span class="ic">📝</span>Observaciones<span class="nota">${S.obs.filter((o) => o.estado !== 'ANULADA' && enEtapa(o)).length}${S.etapaVer ? ` · solo ${ETAPAS[S.etapaVer].corto}` : ''}${pend ? ` · ${pend} por enviar` : ''}</span></button>
     <button data-a="puntos"><span class="ic">📍</span>Puntos de control<span class="nota">${S.puntos.length}</span></button>
     <button data-a="elementos"><span class="ic">🧱</span>Elementos de obra<span class="nota">${S.elementos.length}</span></button>
     <button data-a="zonas"><span class="ic">⛏️</span>Zonas de trabajo<span class="nota">voladura, suelos · ${S.zonas.filter((z) => z.estado !== 'ANULADA').length}</span></button>
@@ -2137,12 +2302,14 @@ function leyenda() {
     <p class="ayuda">Lo reubicado se ve también en su ubicación original (en gris, capa «Expediente»), unido con una línea magenta; lo eliminado queda solo en esa capa.</p>
     <p><b>Seguimiento de la supervisión</b> (círculo abajo a la derecha; sin círculo = pendiente)</p>
     ${['EN PROCESO', 'OBSERVADO', 'SUBSANADO', 'CONFORME'].map((k) => fila(distintivo(SEGUIMIENTO[k], 'seg linea'), SEGUIMIENTO[k].nombre)).join('')}
+    <p><b>Observaciones</b> (el color es su estado; la forma, su etapa)</p>
+    ${Object.entries(ETAPAS).map(([k, v]) => fila(`<span class="ley-obs ${k.toLowerCase()}">${v.letra}</span>`, v.nombre)).join('')}
     <p><b>Zonas de trabajo</b></p>
     ${Object.values(TIPOS_ZONA).map(([t, col]) => fila(`<span class="ley-zona" style="border-color:${col};background:${col}55"></span>`, t)).join('')}
     <p><b>Ejes</b></p>
-    ${fila('<span style="display:inline-block;width:22px;border-top:4px solid #ffd54f;outline:1px solid #555"></span>', 'Eje vigente (replanteo donde lo hay)')}
+    ${fila('<span style="display:inline-block;width:22px;border-top:4px solid #ffd54f;outline:1px solid #555"></span>', 'Eje vigente (replanteo del contratista donde lo hay)')}
     ${fila('<span style="display:inline-block;width:22px;border-top:3px dashed #8e24aa"></span>', 'Eje del expediente (referencia)')}
-    ${juegosProp().length ? fila(`<span style="display:inline-block;width:22px;border-top:3px dashed ${COLOR_PROP}"></span>`, 'Propuesta DG-2018 de la supervisión (solo para comparar; rótulos «P» cada 500 m con sus progresivas)') : ''}`);
+    ${juegosProp().length ? fila(`<span style="display:inline-block;width:22px;border-top:3px dashed ${COLOR_PROP}"></span>`, 'Propuesta de la supervisión, km 5-10 (rótulos «P» cada 500 m con sus progresivas; de cerca, sus curvas)') + fila('<span class="etq-prop-obra">Q-04</span>', 'Obra de arte de la propuesta: tócala para ver cauce, rasante y altura') : ''}`);
 }
 
 // Secciones transversales: la de donde estás (o la de la mira + del mapa) o la de una progresiva que escribas
@@ -2152,6 +2319,7 @@ function pantallaSecciones() {
     <div class="opciones-sx">
       <button class="btn primario" id="sx-actual">📍 Actual<span>${S.enVia && S.u ? `Km ${fmtKm(S.u.prog)}, donde estás` : 'la del centro del mapa (mira +)'}</span></button>
       <button class="btn" id="sx-poner">⌨ Poner progresiva<span>escribe el Km y ve a esa sección</span></button>
+      ${juegosProp().map((j) => `<button class="btn" data-perfil="${esc(j.clave)}">📈 Perfil de la propuesta<span>Km ${fmtProg(j.ini)} a ${fmtProg(j.fin)}, con PIV, curvas y obras de arte</span></button>`).join('')}
     </div>
     <div id="sx-form" class="oculto">
       <label class="campo" for="sx-prog">Progresiva</label>
@@ -2161,6 +2329,7 @@ function pantallaSecciones() {
     </div>`);
   const inp = c.querySelector('#sx-prog');
   c.querySelector('#sx-actual').onclick = fichaAqui;
+  c.querySelectorAll('[data-perfil]').forEach((b) => b.onclick = () => verPerfilCompleto(S.secJuegos.find((j) => j.clave === b.dataset.perfil)));
   c.querySelector('#sx-poner').onclick = () => { c.querySelector('#sx-form').classList.remove('oculto'); inp.focus(); };
   const ir = () => {
     const p = leerKm(inp.value);
@@ -2305,26 +2474,33 @@ function pantallaElementos() {
   pintar();
 }
 
-function pantallaObs() {
-  const lst = [...S.obs].sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''));
-  const c = hoja('Observaciones', `
-    <div class="fila"><button class="btn primario crece" id="o-nueva">＋ Nueva observación</button><button class="btn" id="o-csv">Exportar</button></div>
+// anuladas = true: las retiradas (también las que el administrador quitó en lote); se abren y se pueden restaurar
+function pantallaObs(anuladas = false) {
+  const vivas = S.obs.filter((o) => o.estado !== 'ANULADA'), nAnul = S.obs.length - vivas.length;
+  const lst = (anuladas ? S.obs.filter((o) => o.estado === 'ANULADA') : vivas.filter(enEtapa)).sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''));
+  const c = hoja(anuladas ? 'Observaciones anuladas' : 'Observaciones', `
+    ${anuladas ? '<p class="ayuda">No se ven en el mapa. Para restaurar una, ábrela y cambia su estado.</p>'
+      : `<div class="fila"><button class="btn primario crece" id="o-nueva">＋ Nueva observación</button><button class="btn" id="o-csv">Exportar</button></div>
+    <div style="margin-top:10px">${chipsEtapa(vivas)}</div>`}
     <div id="o-lista" style="margin-top:8px">${lst.map((o) => `<button class="item" data-id="${esc(o.id)}">
-      <span><span class="t">${esc(o.categoria)} · Km ${fmtKm(mObs(o))}</span><br>
+      <span><span class="t">${esc(o.categoria)} · Km ${fmtKm(mObs(o))}</span> ${etqEtapa(o)}<br>
       <span class="s">${esc((o.texto || '').slice(0, 80))}</span><br><span class="s">${esc(o.usuario)} · ${new Date(o.fecha).toLocaleDateString('es-PE')}${o.fotos?.length ? ` · 📷 ${o.fotos.length}` : ''}</span></span>
       <span class="der"><span class="etq ${o.estado === 'LEVANTADA' ? 'ok' : o.estado === 'ANULADA' ? '' : 'mal'}">${esc(o.estado)}</span><br>
-      ${o.sync !== 'ok' && proyActual()?.url ? '<span class="etq pend">por enviar</span>' : ''}</span></button>`).join('') || '<p class="ayuda">Todavía no hay observaciones.</p>'}</div>`);
-  c.querySelector('#o-nueva').onclick = () => abrirObs();
-  c.querySelector('#o-csv').onclick = exportarCSV;
+      ${o.sync !== 'ok' && proyActual()?.url ? '<span class="etq pend">por enviar</span>' : ''}</span></button>`).join('') || `<p class="ayuda">${anuladas ? 'No hay observaciones anuladas.' : vivas.length ? 'Ninguna en esta etapa.' : 'Todavía no hay observaciones.'}</p>`}</div>
+    ${nAnul || anuladas ? `<button class="btn" id="o-anul" style="width:100%;margin-top:8px">${anuladas ? '← Volver a las observaciones' : `Ver las anuladas (${nAnul})`}</button>` : ''}`);
+  alElegirEtapa(c, () => pantallaObs());
+  c.querySelector('#o-anul')?.addEventListener('click', () => pantallaObs(!anuladas));
+  c.querySelector('#o-nueva')?.addEventListener('click', () => abrirObs());
+  c.querySelector('#o-csv')?.addEventListener('click', exportarCSV);
   c.querySelectorAll('.item').forEach((b) => b.onclick = () => abrirObs(b.dataset.id));
 }
 
 function exportarCSV() {
   // PROGRESIVA = la vigente (la del replanteo donde lo hay); PROG_EXPEDIENTE = la guardada, con el eje del expediente
-  const cols = ['fecha', 'usuario', 'prog', 'progExp', 'off', 'lat', 'lon', 'categoria', 'elemento', 'texto', 'estado'];
-  const filas = [['FECHA', 'USUARIO', 'PROGRESIVA', 'PROG_EXPEDIENTE', 'LADO', 'LAT', 'LON', 'CATEGORIA', 'ELEMENTO', 'DESCRIPCION', 'ESTADO', 'FOTOS'].join(';')];
+  const cols = ['fecha', 'usuario', 'prog', 'progExp', 'off', 'lat', 'lon', 'categoria', 'elemento', 'texto', 'estado', 'etapa'];
+  const filas = [['FECHA', 'USUARIO', 'PROGRESIVA', 'PROG_EXPEDIENTE', 'LADO', 'LAT', 'LON', 'CATEGORIA', 'ELEMENTO', 'DESCRIPCION', 'ESTADO', 'ETAPA', 'FOTOS'].join(';')];
   for (const o of S.obs) {
-    const v = cols.map((k) => k === 'prog' ? fmtKm(mObs(o), 1) : k === 'progExp' ? fmtProg(o.prog, 1) : k === 'off' ? fmtLadoProg(o.off) : o[k] ?? '');
+    const v = cols.map((k) => k === 'prog' ? fmtKm(mObs(o), 1) : k === 'progExp' ? fmtProg(o.prog, 1) : k === 'off' ? fmtLadoProg(o.off) : k === 'etapa' ? ETAPAS[etapaDe(o)].nombre : o[k] ?? '');
     v.push((o.fotos || []).map((f) => f.url || '(en el teléfono)').join(' '));
     filas.push(v.map((x) => `"${String(x).replace(/"/g, '""')}"`).join(';'));
   }
@@ -2427,7 +2603,8 @@ async function abrirObs(id = null, pre = {}) {
   if (!S.ajustes.nombre) return pantallaNombre(() => abrirObs(id, pre));
   let o = id ? structuredClone(S.obs.find((x) => x.id === id)) : null;
   if (!o) {
-    o = { id: uid(), proyecto: S.actual, fecha: new Date().toISOString(), usuario: S.ajustes.nombre, categoria: 'Calidad', elemento: pre.elemento || '', texto: '', estado: 'ABIERTA', fotos: [] };
+    o = { id: uid(), proyecto: S.actual, fecha: new Date().toISOString(), usuario: S.ajustes.nombre, categoria: 'Calidad', elemento: pre.elemento || '', texto: '', estado: 'ABIERTA',
+      etapa: S.etapaVer || (await kv.get('etapaObs')) || 'PROPUESTA', fotos: [] }; // la etapa que se está viendo o la última usada
     if (pre.prog != null) ponerProg(o, pre.prog, pre.off || 0, pre.fuente);
     else if (S.pos && Date.now() - S.pos.t < 30000 && S.enVia) {
       o.lat = S.pos.lat; o.lon = S.pos.lon; o.prec = Math.round(S.pos.prec);
@@ -2444,6 +2621,7 @@ async function abrirObs(id = null, pre = {}) {
       if (cerca) o.elemento = cerca[0].codigo;
     }
   }
+  o.etapa = etapaDe(o);
   const nuevo = !S.obs.some((x) => x.id === o.id);
   const mo = mObs(o);
   const cercanos = S.elementos.filter((e) => Math.abs(e.ini - mo) < 250 || (e.fin != null && mo >= Math.min(e.ini, e.fin) && mo <= Math.max(e.ini, e.fin)));
@@ -2459,6 +2637,8 @@ async function abrirObs(id = null, pre = {}) {
         <div class="fila" style="margin-top:8px"><button class="btn crece" id="f-gps">📍 Mi posición GPS</button><button class="btn crece" id="f-centro">✛ Centro del mapa</button></div>
         <button class="btn primario" id="f-aplicar" style="width:100%;margin-top:8px">Aplicar progresiva</button>
       </div></div>
+    <label class="campo">Etapa</label>
+    <div class="chips" id="f-eta">${Object.entries(ETAPAS).map(([k, v]) => `<button data-k="${k}" class="${k === o.etapa ? 'sel' : ''}">${v.nombre}</button>`).join('')}</div>
     <label class="campo">Fotos</label>
     <div class="fila"><button class="btn primario crece" id="f-cam">📷 Cámara con sello</button>
       <label class="btn crece" style="display:flex;align-items:center;justify-content:center">🖼 Galería<input id="f-gal" type="file" accept="image/*" multiple hidden></label></div>
@@ -2520,9 +2700,9 @@ async function abrirObs(id = null, pre = {}) {
     pintarUbic(); c.querySelector('#f-manual').classList.add('oculto');
   };
   const chips = (sel, campo) => c.querySelectorAll(sel + ' button').forEach((b) => b.onclick = () => {
-    o[campo] = b.textContent; c.querySelectorAll(sel + ' button').forEach((x) => x.classList.toggle('sel', x === b));
+    o[campo] = b.dataset.k || b.textContent; c.querySelectorAll(sel + ' button').forEach((x) => x.classList.toggle('sel', x === b));
   });
-  chips('#f-cat', 'categoria'); chips('#f-est', 'estado');
+  chips('#f-cat', 'categoria'); chips('#f-est', 'estado'); chips('#f-eta', 'etapa');
 
   const camara = () => abrirCamara({
     lineas: lineasSello,
@@ -2561,6 +2741,7 @@ async function abrirObs(id = null, pre = {}) {
     if (!o.texto && !o.fotos.length) return mostrarAviso('Escribe una descripción o agrega una foto');
     o.actualizado = new Date().toISOString();
     if (!nuevo) o.actualizadoPor = S.ajustes.nombre;
+    else kv.set('etapaObs', o.etapa).catch(() => {}); // la siguiente se propone en la misma etapa
     o.sync = 'pendiente';
     await obsDB.guardar(o);
     S.obs = await obsDB.todas(S.actual);
